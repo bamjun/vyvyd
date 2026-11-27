@@ -5,11 +5,13 @@ import {createRoot} from 'react-dom/client';
 import {Player} from '@remotion/player';
 import {getBrowserComposition} from '@remotion/browser-bundler/runtime';
 import {Internals, useCurrentFrame} from 'remotion';
+import {readVideoLayerDefinitions} from './studio-video-layer.mjs';
 import './src/Root';
 
 ${createDomLayerGeometrySource()}
 
 const snapshot = window.__VYVYD_PREVIEW__;
+const sourceLayerMetadata = snapshot.layerMetadata.filter((layer) => layer.type !== 'video');
 const parentOrigins = new Set(snapshot.parentOrigins);
 let parentOrigin = null;
 try {parentOrigin = new URL(document.referrer).origin;} catch {}
@@ -57,8 +59,8 @@ const measureGeometry = () => {
   const frame = playerRef.current?.getCurrentFrame() ?? lastFrame;
   if (stage && context.getFrame() !== frame) return; // Wait for the sought frame's React commit.
   const dimensions = {width: context.composition.width, height: context.composition.height};
-  const measured = stage ? measureDomLayers(stage, dimensions, snapshot.layerMetadata,
-    context.composition.props.layers, parentToken) : {layers: [], viewport: null, nodes: []};
+  const measured = stage ? measureDomLayers(stage, dimensions, context.layerMetadata,
+    context.layerEdits, parentToken) : {layers: [], viewport: null, nodes: []};
   context.observeNodes?.(measured.nodes);
   geometryCommitPending = false;
   emit('layers', {syncToken: context.syncToken,
@@ -97,7 +99,11 @@ function Preview({composition, frame, token, editing, syncToken}) {
   useLayoutEffect(() => {
     committedSyncToken = syncToken;
     const previous = geometryContext;
-    geometryContext = {token, syncToken, composition, getStage: () => canvasRef.current, getFrame: () => visualFrameRef.current,
+    const videoInputs = composition.props.__vyvydVideoInputs ?? composition.props;
+    const videoMetadata = readVideoLayerDefinitions(snapshot.inputProps.assets, composition, videoInputs.videoLayers);
+    const layerEdits = {...composition.props.layers, ...Object.fromEntries(videoMetadata.map(({id}) => [id, videoInputs.layers?.[id]]))};
+    geometryContext = {token, syncToken, composition, layerMetadata: [...sourceLayerMetadata, ...videoMetadata],
+      layerEdits, getStage: () => canvasRef.current, getFrame: () => visualFrameRef.current,
       observeNodes: previous?.token === token && previous.composition === composition ? previous.observeNodes : undefined};
     if (editing || !isActive) localRef.current?.pause();
     measureCommittedGeometry();
@@ -218,7 +224,8 @@ const onMessage = (event) => {
   // Asset URLs always point at immutable files copied for this exact snapshot.
   const nextProps = {...desiredProps, composition: input.composition ?? desiredProps.composition,
     backgroundColor: input.backgroundColor ?? desiredProps.backgroundColor,
-    layers: input.layers ?? desiredProps.layers};
+    layers: input.layers ?? desiredProps.layers,
+    ...(input.videoLayers ? {videoLayers: input.videoLayers} : {})};
   if (JSON.stringify(nextProps) !== JSON.stringify(desiredProps)) void resolve(nextProps);
   else if (previousEditMode !== editMode || (desiredSyncToken !== committedSyncToken && !resolving)) renderResolved();
   else measureCommittedGeometry();

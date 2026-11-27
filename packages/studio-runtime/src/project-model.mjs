@@ -1,6 +1,7 @@
 export const PROJECT_SCHEMA_VERSION = 1;
 export const MAX_SOURCE_FILES = 20;
 export const MAX_SOURCE_BYTES = 1024 * 1024;
+export const MAX_VIDEO_LAYERS = 20;
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const forbiddenKeys = new Set(['__proto__', 'constructor', 'prototype']);
@@ -115,7 +116,7 @@ const source = (value) => {
 };
 
 const asset = (value) => {
-  const input = object(value, 'asset', ['id', 'name', 'mimeType', 'size', 'relativePath', 'createdAt']);
+  const input = object(value, 'asset', ['id', 'name', 'mimeType', 'size', 'relativePath', 'createdAt', 'video']);
   const id = uuid(input.id, 'asset.id');
   if (typeof input.mimeType !== 'string'
     || input.mimeType.length > 127
@@ -127,15 +128,50 @@ const asset = (value) => {
   if (!match || match[1].toLowerCase() !== id) {
     throw new TypeError('asset.relativePath must be assets/<its UUID>.<extension>.');
   }
+  const mimeType = input.mimeType.toLowerCase();
+  const video = mimeType === 'video/webm' ? videoMetadata(input.video) : undefined;
+  if ((video && match[2] !== 'webm') || (!video && input.video !== undefined)) {
+    throw new TypeError('Video metadata requires a WebM asset.');
+  }
   return {
     id,
     name: name(input.name, 'asset.name', 255),
-    mimeType: input.mimeType.toLowerCase(),
+    mimeType,
     size: integer(input.size, 'asset.size', 1, Number.MAX_SAFE_INTEGER),
     relativePath: input.relativePath,
     createdAt: timestamp(input.createdAt, 'asset.createdAt'),
+    ...(video ? {video} : {}),
   };
 };
+
+function videoMetadata(value) {
+  const input = object(value, 'asset.video', ['width', 'height', 'fps', 'durationInSeconds']);
+  if (!Number.isFinite(input.fps) || input.fps <= 0
+    || !Number.isFinite(input.durationInSeconds) || input.durationInSeconds <= 0) {
+    throw new RangeError('Video FPS and duration must be positive finite numbers.');
+  }
+  return {
+    width: integer(input.width, 'asset.video.width', 1, 8192),
+    height: integer(input.height, 'asset.video.height', 1, 8192),
+    fps: input.fps,
+    durationInSeconds: input.durationInSeconds,
+  };
+}
+
+export function validateVideoLayers(value, assets) {
+  const entries = Object.entries(object(value, 'edits.videoLayers'));
+  if (entries.length > MAX_VIDEO_LAYERS) throw new RangeError(`A project supports at most ${MAX_VIDEO_LAYERS} video layers.`);
+  return Object.fromEntries(entries.map(([id, layer]) => {
+    if (!id.startsWith('studio-video-') || !uuidPattern.test(id.slice('studio-video-'.length)) || id !== id.toLowerCase()) {
+      throw new TypeError('Video layers require a stable studio-video UUID.');
+    }
+    const assetId = uuid(object(layer, 'video layer', ['assetId']).assetId, 'video layer assetId');
+    if (assets && !assets.some((item) => item.id === assetId && item.video)) {
+      throw new TypeError('A video layer must reference a project WebM asset.');
+    }
+    return [id, {assetId}];
+  }));
+}
 
 const jsonValue = (value, label, ancestors = new Set(), depth = 0) => {
   if (depth > 32) throw new RangeError(`${label} exceeds the supported JSON nesting depth.`);
@@ -161,8 +197,8 @@ const jsonValue = (value, label, ancestors = new Set(), depth = 0) => {
   return result;
 };
 
-const edits = (value) => {
-  const input = object(value, 'edits', ['backgroundColor', 'layers']);
+const edits = (value, assets) => {
+  const input = object(value, 'edits', ['backgroundColor', 'layers', 'videoLayers']);
   if (typeof input.backgroundColor !== 'string' || !/^#[0-9a-f]{6}$/i.test(input.backgroundColor)) {
     throw new TypeError('edits.backgroundColor must be a six-digit hex color.');
   }
@@ -172,9 +208,11 @@ const edits = (value) => {
       throw new TypeError('Layer IDs must be safe nonempty strings of at most 120 characters.');
     }
   }
+  const videoLayers = input.videoLayers === undefined ? {} : validateVideoLayers(input.videoLayers, assets);
   return {
     backgroundColor: input.backgroundColor.toLowerCase(),
     layers: jsonValue(layers, 'edits.layers'),
+    ...(Object.keys(videoLayers).length ? {videoLayers} : {}),
   };
 };
 
@@ -207,7 +245,7 @@ export const validateProjectDocument = (value) => {
     composition: composition(input.composition, false),
     source: source(input.source),
     assets,
-    edits: edits(input.edits),
+    edits: edits(input.edits, assets),
   };
 };
 

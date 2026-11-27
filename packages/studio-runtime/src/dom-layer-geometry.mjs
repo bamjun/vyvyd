@@ -117,7 +117,7 @@ export function measureDomLayers(stage, composition, registry, edits, parentToke
     || rect.width <= 0 || rect.height <= 0) return {layers: [], viewport: null, nodes: [stage]};
   const scaleX = composition.width / rect.width;
   const scaleY = composition.height / rect.height;
-  const definitions = new Map((Array.isArray(registry) ? registry : []).slice(0, 200).map((layer) => [layer.id, layer]));
+  const definitions = new Map((Array.isArray(registry) ? registry : []).map((layer) => [layer.id, layer]));
   const candidates = new Map();
   for (const element of stage.querySelectorAll('[data-layer-id]')) {
     const id = element.getAttribute('data-layer-id');

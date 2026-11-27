@@ -1,5 +1,5 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import type {ProjectComposition} from '../../../packages/studio-runtime/src/project-model.mjs';
+import {MAX_VIDEO_LAYERS, type ProjectComposition, type ProjectDocument} from '../../../packages/studio-runtime/src/project-model.mjs';
 import {STUDIO_SERVICE_URL} from './studioApi';
 import type {LayerGeometry, StudioLayerDefinition} from '../../../packages/studio-runtime/src/layer-editor.mjs';
 import StudioLayerOverlay from './StudioLayerOverlay';
@@ -25,7 +25,7 @@ type Props = {
   revision: number;
   previewUrl: string;
   composition: ProjectComposition;
-  edits: {backgroundColor: string; layers: Record<string, unknown>};
+  edits: ProjectDocument['edits'];
   frame: number;
   isActive: boolean;
   onFrame: (frame: number, persist?: boolean) => void;
@@ -61,7 +61,8 @@ export default function StudioSourcePreview({projectId, revision, previewUrl, co
     composition,
     backgroundColor: edits.backgroundColor,
     layers: edits.layers,
-  }), [composition, edits.backgroundColor, edits.layers]);
+    ...(edits.videoLayers ? {videoLayers: edits.videoLayers} : {}),
+  }), [composition, edits.backgroundColor, edits.layers, edits.videoLayers]);
   const syncToken = useMemo(() => crypto.randomUUID(), [inputProps, editMode, isActive]);
   const expectedToken = useRef(syncToken);
   expectedToken.current = syncToken;
@@ -101,7 +102,7 @@ export default function StudioSourcePreview({projectId, revision, previewUrl, co
       } else if ((data.event === 'frame' || data.event === 'pause') && Number.isSafeInteger(data.frame) && Number(data.frame) >= 0 && Number(data.frame) < 18000) {
         currentFrame.current = Number(data.frame);
         onFrame(Number(data.frame), data.event === 'pause');
-      } else if (data.event === 'layers' && data.syncToken === expectedToken.current && Array.isArray(data.layers) && data.layers.length <= 200) {
+      } else if (data.event === 'layers' && data.syncToken === expectedToken.current && Array.isArray(data.layers) && data.layers.length <= 200 + MAX_VIDEO_LAYERS) {
         const dimensions = data.composition as Record<string, unknown> | undefined;
         if (data.frame !== currentFrame.current || dimensions?.width !== expectedComposition.current.width || dimensions?.height !== expectedComposition.current.height) return;
         const ids = new Set(geometryCallbacks.current.registry.map((layer) => layer.id));

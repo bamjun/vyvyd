@@ -27,7 +27,7 @@ function withLayers(base, layers, changes = {}) {
 function savePending(base, submitted) {
   const project = validateProjectDocument({...base, name: submitted.fields.name,
     composition: {...base.composition, width: Number(submitted.fields.width), height: Number(submitted.fields.height), fps: Number(submitted.fields.fps), durationInFrames: Math.round(Number(submitted.fields.seconds) * Number(submitted.fields.fps))},
-    edits: {backgroundColor: submitted.fields.backgroundColor, layers: submitted.layers},
+    edits: {backgroundColor: submitted.fields.backgroundColor, layers: submitted.layers, videoLayers: submitted.videoLayers},
   });
   return {kind: 'save', requestId: randomUUID(), expectedRevision: base.revision, project, submitted};
 }
@@ -37,6 +37,32 @@ test('project snapshots use canonical settings and detached editable values', ()
   assert.deepEqual(snapshot.fields, {name: '초안 검증', width: '600', height: '800', fps: '30', seconds: '3', backgroundColor: '#ffffff'});
   snapshot.layers.title.x = 999;
   assert.equal(base.edits.layers.title.x, 10);
+});
+
+test('a locally added video layer survives a save retry and rebases without losing its transform or loop setting', () => {
+  const {base: project} = fixture();
+  const assetId = randomUUID();
+  const layerId = `studio-video-${randomUUID()}`;
+  const base = validateProjectDocument({...project, assets: [...project.assets, {
+    id: assetId, mimeType: 'video/webm', name: 'Character.webm', relativePath: `assets/${assetId}.webm`,
+    size: 100, createdAt: project.createdAt, video: {width: 1920, height: 1080, fps: 29.97, durationInSeconds: 6},
+  }]});
+  const saved = studioDraftForProject(base);
+  const draft = {...saved, videoLayers: {[layerId]: {assetId}},
+    layers: {...saved.layers, [layerId]: {x: 25, width: 200, loop: false}}};
+  const pending = savePending(base, draft);
+  const record = {version: 1, projectId: base.id, base, snapshot: draft, pending};
+  assert.deepEqual(parseStoredStudioDraft(record)?.pending, pending);
+
+  const latest = withLayers(base, {...base.edits.layers, title: {x: 30}}, {revision: base.revision + 1});
+  assert.deepEqual(rebaseStudioDraft(saved, draft, latest).snapshot.layers, {title: {x: 30}, [layerId]: draft.layers[layerId]});
+
+  const committed = pending.project;
+  const beforeRemove = studioDraftForProject(committed);
+  const afterRemove = {...saved};
+  assert.deepEqual(rebaseStudioDraft(beforeRemove, afterRemove, committed), {snapshot: saved, discarded: []});
+  assert.equal(parseStoredStudioDraft({...record, pending: undefined, snapshot: {...draft,
+    layers: {...draft.layers, [layerId]: {assetId: project.assets[0].id}}}}), null);
 });
 
 test('three-way rebase carries only local changes including removals onto new settings and layers', () => {

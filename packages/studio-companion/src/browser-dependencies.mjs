@@ -76,8 +76,9 @@ export function createBrowserDependencyPolicy({fromUrl = import.meta.url, packag
     projectResolveDirectory: path.dirname(fileURLToPath(fromUrl))};
 }
 
-export const createProjectBoundaryPlugin = (snapshotDirectory, dependencies) => {
+export const createProjectBoundaryPlugin = (snapshotDirectory, dependencies, projectRemotionModule) => {
   const snapshotRoot = canonical(snapshotDirectory);
+  const projectSource = path.join(snapshotRoot, 'src');
   return {
     apply(compiler) {
       compiler.hooks.normalModuleFactory.tap('VyvydProjectBoundary', (factory) => {
@@ -100,6 +101,11 @@ export const createProjectBoundaryPlugin = (snapshotDirectory, dependencies) => 
           const request = parts.at(-1).split('?', 1)[0];
           if (request.startsWith('node:') || nodeBuiltins.has(request)) {
             throw new Error('Node.js host modules are not available inside a poster project.');
+          }
+          if (projectRemotionModule && data.request === 'remotion' && data.context
+            && inside(projectSource, canonical(data.context))) {
+            data.request = projectRemotionModule;
+            return;
           }
           // Snapshot ancestors can contain the consumer's conflicting packages.
           // Resolve project package imports from this companion installation;

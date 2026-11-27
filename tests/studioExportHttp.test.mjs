@@ -8,6 +8,17 @@ import {createStudioServer} from '../packages/studio-companion/src/server.mjs';
 
 const composition = {id: 'Poster', width: 320, height: 400, fps: 24, durationInFrames: 48};
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aVj8AAAAASUVORK5CYII=', 'base64');
+// A red square on a transparent background, encoded as three 32×32 VP9 frames at 25 FPS.
+const transparentWebm = Buffer.from([
+  'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAKAEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHGTbuMU6uE',
+  'ElTDZ1OsggEQTbuMU6uEHFO7a1OsggJq7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+  'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmoCrXsYMPQkBNgIRMYXZmV0GETGF2ZkSJiEBeAAAAAAAAFlSua8WuAQAAAAAAADzXgQFzxYgA',
+  'AAAAAAAAAZyBACK1nIN1bmSIgQCGhVZfVlA5g4EBI+ODhAJiWgDgjbCBILqBIJqBAlPAgQESVMNn1HNz0WPAi2PFiAAAAAAAAAABZ8icRaOHRU5',
+  'DT0RFUkSHj0xhdmMgbGlidnB4LXZwOWfIoUWjiERVUkFUSU9ORIeTMDA6MDA6MDAuMTIwMDAwMDAwAB9DtnVA++eBAKBAj6HYgQAAAIJJg0IAAfA',
+  'B9gA4JBwYSgAAICAAcPn///rjoz////18p7hTD//9n2IvPer///wADSv//jzs+q3///3VVRkz0H0y/8CgeZe6XFzGZbjMAFeOlIh0gHWhsqaw7o',
+  'EBpauCSYNCAAHwAfYAOCQcGEoAADBwAABdF///9PKAq////tG6Jj5xU1d36XwAoLGhk4EAKACGAECSnABQAAADIAAAQ0B1oZamlO6BAaWPhgBAkpwA',
+  'UAAAAyAAAENA+4HYoLGhk4EAUACGAECSnABO4AADIAAAQ0B1oZamlO6BAaWPhgBAkpwATuAAAyAAAENA+4HYHFO7a5G7j7OBALeK94EB8YIBafCBAw==',
+].join(''), 'base64');
 const requestOptions = (body, origin = 'http://127.0.0.1:5173') => ({method: 'POST',
   headers: {'Content-Type': 'application/json', Origin: origin}, body: JSON.stringify(body)});
 async function fixture(t) {
@@ -105,4 +116,83 @@ test('project bundle HTTP restore creates a new isolated project with the same s
   assert.deepEqual(frozen, bundle);
   assert.equal((await fetch(`${origin}/projects/${project.id}/bundle/999`)).status, 404);
   assert.equal((await fetch(`${origin}/projects/${project.id}/bundle/1`, {headers:{Origin:'null'}})).status, 403);
+});
+
+test('VP9 alpha WebM upload verifies the stream, serves seek ranges, and round-trips through a project bundle', async (t) => {
+  const {origin, server, project} = await fixture(t);
+  const projectUrl = `${origin}/projects/${project.id}`;
+  const upload = (bytes) => fetch(`${projectUrl}/assets`, {method: 'POST', headers: {
+    Origin: 'http://127.0.0.1:5173', 'Content-Type': 'video/webm', 'X-File-Name': 'character.webm',
+    'X-Expected-Revision': '1',
+  }, body: bytes});
+
+  const wrongCodec = Buffer.from(transparentWebm);
+  wrongCodec.write('V_VP8', wrongCodec.indexOf('V_VP9'));
+  const opaque = Buffer.from(transparentWebm);
+  opaque[opaque.indexOf(Buffer.from([0x53, 0xc0, 0x81, 0x01])) + 3] = 0;
+  for (const unsupported of [wrongCodec, opaque, png]) {
+    const rejected = await upload(unsupported);
+    assert.equal(rejected.status, 415);
+    assert.equal((await rejected.json()).error.code, 'INVALID_VIDEO');
+  }
+
+  const savedResponse = await upload(transparentWebm);
+  assert.equal(savedResponse.status, 201, await savedResponse.clone().text());
+  const saved = await savedResponse.json();
+  const [asset] = saved.assets;
+  assert.equal(saved.revision, 2);
+  assert.equal(asset.mimeType, 'video/webm');
+  assert.deepEqual(asset.video, {width: 32, height: 32, durationInSeconds: 0.12, fps: 25});
+  assert.equal(asset.relativePath, `assets/${asset.id}.webm`);
+
+  const url = `${projectUrl}/assets/${asset.id}`;
+  const head = await fetch(url, {method: 'HEAD'});
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get('Content-Type'), 'video/webm');
+  assert.equal(head.headers.get('Accept-Ranges'), 'bytes');
+  assert.equal(head.headers.get('Content-Length'), String(transparentWebm.length));
+  assert.equal((await head.arrayBuffer()).byteLength, 0);
+  const ranged = await fetch(url, {headers: {Range: 'bytes=10-19'}});
+  assert.equal(ranged.status, 206);
+  assert.equal(ranged.headers.get('Content-Range'), `bytes 10-19/${transparentWebm.length}`);
+  assert.deepEqual(Buffer.from(await ranged.arrayBuffer()), transparentWebm.subarray(10, 20));
+  const suffix = await fetch(url, {headers: {Range: 'bytes=-12'}});
+  assert.equal(suffix.status, 206);
+  assert.deepEqual(Buffer.from(await suffix.arrayBuffer()), transparentWebm.subarray(-12));
+  const outside = await fetch(url, {headers: {Range: `bytes=${transparentWebm.length}-`}});
+  assert.equal(outside.status, 416);
+  assert.equal(outside.headers.get('Content-Range'), `bytes */${transparentWebm.length}`);
+
+  const bundleResponse = await fetch(`${projectUrl}/bundle`, requestOptions({expectedRevision: 2}));
+  assert.equal(bundleResponse.status, 200);
+  const bundle = await bundleResponse.json();
+  const corrupted = structuredClone(bundle);
+  corrupted.project.assets[0].video.width++;
+  assert.equal((await fetch(`${origin}/projects/import`, requestOptions(corrupted))).status, 400);
+  const importedResponse = await fetch(`${origin}/projects/import`, requestOptions(bundle));
+  assert.equal(importedResponse.status, 201);
+  const imported = await importedResponse.json();
+  const restored = await server.studio.store.readAsset(imported.id, asset.id);
+  assert.notEqual(imported.id, saved.id);
+  assert.deepEqual(restored.asset, asset);
+  assert.deepEqual(restored.bytes, transparentWebm);
+});
+
+test('MCP video upload retries reuse the stored asset and reads return video metadata', async (t) => {
+  const {origin, project} = await fixture(t);
+  const call = (tool, args) => fetch(`${origin}/codex/tools/${tool}`, {method: 'POST',
+    headers: {'Content-Type': 'application/json', 'X-Studio-MCP-Client': 'studio-test'}, body: JSON.stringify(args)});
+  const args = {projectId: project.id, requestId: randomUUID(), expectedRevision: project.revision,
+    name: 'character.webm', base64: transparentWebm.toString('base64')};
+  const first = await call('studio_add_video', args);
+  assert.equal(first.status, 200, await first.clone().text());
+  const firstResult = await first.json();
+  const [asset] = firstResult.project.assets;
+  assert.equal(firstResult.appliedRevision, project.revision + 1);
+  const replay = await (await call('studio_add_video', args)).json();
+  assert.equal(replay.replayed, true);
+  assert.deepEqual(replay.project.assets, [asset]);
+  const read = await call('studio_read_asset', {projectId: project.id, assetId: asset.id});
+  assert.equal(read.status, 200);
+  assert.deepEqual(await read.json(), {metadata: asset});
 });

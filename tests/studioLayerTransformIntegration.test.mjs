@@ -5,6 +5,7 @@ import {runInNewContext} from 'node:vm';
 import ts from 'typescript';
 import * as editor from '../packages/studio-runtime/src/layer-editor.mjs';
 import * as transform from '../packages/studio-runtime/src/layer-transform.mjs';
+import * as projectModel from '../packages/studio-runtime/src/project-model.mjs';
 import {beginEditHistory, createEditHistory, endEditHistory, recordEditHistory, redoEditHistory, undoEditHistory} from '../packages/studio-runtime/src/edit-history.mjs';
 
 const identity = {a: 1, b: 0, c: 0, d: 1};
@@ -422,6 +423,7 @@ const mountPreview = () => {
       if (name === 'react/jsx-runtime') return {jsx: element, jsxs: element};
       if (name === './studioApi') return {STUDIO_SERVICE_URL: 'http://127.0.0.1:4180'};
       if (name === './StudioLayerOverlay') return {default: 'StudioLayerOverlay'};
+      if (name.endsWith('/project-model.mjs')) return projectModel;
       throw new Error(`Unexpected dependency: ${name}`);
     },
   });

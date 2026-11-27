@@ -3,6 +3,7 @@ import {lstat, mkdir, open, readFile, readdir, rename, rm, unlink} from 'node:fs
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
+import {BufferSource, EncodedPacketSink, Input, WEBM} from 'mediabunny';
 import {createProjectDocument, validateProjectDocument, validateProjectSettings} from '../../studio-runtime/src/project-model.mjs';
 
 export const MAX_ASSET_BYTES = 20 * 1024 * 1024;
@@ -111,6 +112,46 @@ export function identifyImage(bytes) {
   if (bytes.length >= 6 && ['GIF87a', 'GIF89a'].includes(bytes.toString('ascii', 0, 6))) return {mimeType: 'image/gif', extension: 'gif'};
   if (bytes.length >= 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') return {mimeType: 'image/webp', extension: 'webp'};
   fail('INVALID_IMAGE', 'PNG, JPEG, WebP, GIF 이미지의 파일 서명을 확인할 수 없습니다.');
+}
+
+async function identifyAsset(bytes, mimeType) {
+  if (mimeType !== 'video/webm') return identifyImage(bytes);
+  const input = new Input({formats: [WEBM], source: new BufferSource(bytes)});
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    if (track && (await track.getCodec()) === 'vp9' && await track.canBeTransparent()) {
+      const packets = new EncodedPacketSink(track);
+      for await (const packet of packets.packets(undefined, undefined, {metadataOnly: true})) {
+        if (!packet.sideData.alphaByteLength) continue;
+        const [width, height, durationInSeconds, frameRate] = await Promise.all([
+          track.getDisplayWidth(), track.getDisplayHeight(), track.computeDuration(),
+          track.computeFrameRateMetrics(),
+        ]);
+        const fps = Number((frameRate.probedPacketCount === 1 ? 1 / durationInSeconds : frameRate.averageFrameRate).toFixed(3));
+        if (Number.isSafeInteger(width) && width > 0 && Number.isSafeInteger(height) && height > 0
+          && Number.isFinite(durationInSeconds) && durationInSeconds > 0 && Number.isFinite(fps) && fps > 0) {
+          return {mimeType, extension: 'webm', video: {width, height, fps, durationInSeconds}};
+        }
+        break;
+      }
+    }
+  } catch {
+    // Treat an unreadable WebM the same as any other unsupported video upload.
+  } finally {
+    input.dispose();
+  }
+  fail('INVALID_VIDEO', '알파 채널이 포함된 VP9 WebM 영상이 필요합니다.', 415);
+}
+
+export async function matchesAssetBytes(asset, bytes) {
+  if (bytes.length !== asset.size) return false;
+  try {
+    const media = await identifyAsset(bytes, asset.mimeType);
+    return media.mimeType === asset.mimeType && asset.relativePath === `assets/${asset.id}.${media.extension}`
+      && isDeepStrictEqual(media.video, asset.video);
+  } catch {
+    return false;
+  }
 }
 
 const assertAssetName = (name) => {
@@ -376,18 +417,17 @@ export function createProjectStore({dataDir = DEFAULT_DATA_DIR, removeDeletedDir
     async importProject({project, assets} = {}) {
       const original = validate(project);
       if (!Array.isArray(assets) || assets.length !== original.assets.length || assets.length > MAX_PROJECT_ASSETS) {
-        fail('INVALID_PROJECT_BUNDLE', '프로젝트의 모든 이미지가 정확히 한 번씩 필요합니다.');
+        fail('INVALID_PROJECT_BUNDLE', '프로젝트의 모든 파일이 정확히 한 번씩 필요합니다.');
       }
       const payloads = new Map();
       for (const item of assets) {
         const asset = original.assets.find((asset) => asset.id === item?.id);
         if (!asset || payloads.has(item.id) || !Buffer.isBuffer(item.bytes) || item.bytes.length !== asset.size || item.bytes.length > MAX_ASSET_BYTES) {
-          fail('INVALID_PROJECT_BUNDLE', '프로젝트 이미지 데이터가 올바르지 않습니다.');
+          fail('INVALID_PROJECT_BUNDLE', '프로젝트 파일 데이터가 올바르지 않습니다.');
         }
         assertAssetName(asset.name);
-        const image = identifyImage(item.bytes);
-        if (image.mimeType !== asset.mimeType || asset.relativePath !== `assets/${asset.id}.${image.extension}`) {
-          fail('INVALID_PROJECT_BUNDLE', '이미지 형식 또는 경로가 프로젝트 파일의 정보와 다릅니다.');
+        if (!await matchesAssetBytes(asset, item.bytes)) {
+          fail('INVALID_PROJECT_BUNDLE', '파일 형식 또는 경로가 프로젝트 파일의 정보와 다릅니다.');
         }
         payloads.set(item.id, item.bytes);
       }
@@ -434,13 +474,15 @@ export function createProjectStore({dataDir = DEFAULT_DATA_DIR, removeDeletedDir
         if (replayed(receipts, identity)) return previous;
         assertCurrentRevision(previous, expectedRevision);
         assertAssetName(name);
-        if (!Buffer.isBuffer(bytes) || bytes.length < 1) fail('INVALID_IMAGE', '비어 있지 않은 이미지 파일이 필요합니다.');
-        if (bytes.length > MAX_ASSET_BYTES) fail('ASSET_TOO_LARGE', '이미지 한 개는 20 MiB 이하여야 합니다.', 413);
-        const image = identifyImage(bytes);
-        if (mimeType !== image.mimeType) fail('IMAGE_TYPE_MISMATCH', '이미지 파일 서명과 Content-Type이 일치하지 않습니다.', 415);
-        if (previous.assets.length >= MAX_PROJECT_ASSETS) fail('ASSET_LIMIT_REACHED', '프로젝트에는 이미지를 최대 100개 추가할 수 있습니다.');
-        const asset = {id: randomUUID(), name, mimeType: image.mimeType, size: bytes.length, relativePath: '', createdAt: new Date().toISOString()};
-        asset.relativePath = `assets/${asset.id}.${image.extension}`;
+        if (!Buffer.isBuffer(bytes) || bytes.length < 1) fail(mimeType === 'video/webm' ? 'INVALID_VIDEO' : 'INVALID_IMAGE', '비어 있지 않은 파일이 필요합니다.');
+        if (bytes.length > MAX_ASSET_BYTES) fail('ASSET_TOO_LARGE', '파일 한 개는 20 MiB 이하여야 합니다.', 413);
+        if (previous.assets.length >= MAX_PROJECT_ASSETS) fail('ASSET_LIMIT_REACHED', '프로젝트에는 파일을 최대 100개 추가할 수 있습니다.');
+        const media = await identifyAsset(bytes, mimeType);
+        if (mimeType !== media.mimeType) fail('IMAGE_TYPE_MISMATCH', '이미지 파일 서명과 Content-Type이 일치하지 않습니다.', 415);
+        const assetId = randomUUID();
+        const asset = {id: assetId, name, mimeType: media.mimeType, size: bytes.length,
+          relativePath: `assets/${assetId}.${media.extension}`, createdAt: new Date().toISOString(),
+          ...(media.video ? {video: media.video} : {})};
         const document = validate({...previous, assets: [...previous.assets, asset], revision: previous.revision + 1, updatedAt: asset.createdAt});
         const directory = await projectDirectory(id);
         await writeAtomic(directory, asset.relativePath, bytes);
@@ -462,10 +504,12 @@ export function createProjectStore({dataDir = DEFAULT_DATA_DIR, removeDeletedDir
       try {
         const target = await projectFile(directory, asset.relativePath);
         const bytes = await readFile(target);
-        if (bytes.length !== asset.size || identifyImage(bytes).mimeType !== asset.mimeType) fail('INVALID_STORED_ASSET', '저장된 이미지가 파일 정보와 다릅니다.', 500);
+        const valid = asset.video ? await matchesAssetBytes(asset, bytes)
+          : bytes.length === asset.size && identifyImage(bytes).mimeType === asset.mimeType;
+        if (!valid) fail('INVALID_STORED_ASSET', '저장된 내용이 파일 정보와 다릅니다.', 500);
         return {asset, bytes};
       } catch (error) {
-        if (isMissing(error)) fail('ASSET_NOT_FOUND', '저장된 이미지 파일을 찾을 수 없습니다.', 404);
+        if (isMissing(error)) fail('ASSET_NOT_FOUND', '저장된 파일을 찾을 수 없습니다.', 404);
         throw error;
       }
     },

@@ -2,7 +2,7 @@ import {bundle} from '@remotion/bundler';
 import {openBrowser, renderStill, selectComposition} from '@remotion/renderer';
 import {createHash, randomUUID} from 'node:crypto';
 import {existsSync} from 'node:fs';
-import {lstat, mkdir, readdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {copyFile, lstat, mkdir, readdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -12,10 +12,12 @@ import {createPreviewPlayerHtml, createPreviewPlayerSource} from './preview-play
 import {readLayerRegistry} from './layer-model.mjs';
 import {createBrowserDependencyPolicy, createProjectBoundaryPlugin} from './browser-dependencies.mjs';
 import {BROWSER_NOT_FOUND_MESSAGE, getBrowserExecutable} from './browser-executable.mjs';
+import {sendAssetBytes} from './asset-response.mjs';
+import {videoCompositionSource} from './video-composition-source.mjs';
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../../', import.meta.url)));
-// Rebuild cached players that predate local-box/origin data for canvas handles.
-export const PREVIEW_PROTOCOL_VERSION = 5;
+// Older bundles cannot render project-managed video layers.
+export const PREVIEW_PROTOCOL_VERSION = 6;
 let browserDependencies;
 const defaultParentOrigins = ['http://127.0.0.1:5173', 'http://localhost:5173', 'https://vyvyd.pages.dev'];
 const normalizedParentOrigins = (origins) => {
@@ -51,7 +53,7 @@ export class StudioPreviewError extends Error {
   }
 }
 
-const webpackFor = (snapshotDirectory) => (config) => {
+const webpackFor = (snapshotDirectory, projectRemotionModule) => (config) => {
   const dependencies = browserDependencies ??= createBrowserDependencyPolicy();
   return {
     ...config,
@@ -60,7 +62,7 @@ const webpackFor = (snapshotDirectory) => (config) => {
     // Resolve dependency-local versions first, including Remotion's internal
     // Zod4, then the companion's actual installed dependency locations.
     resolve: {...config.resolve, modules: ['node_modules', ...dependencies.moduleDirectories]},
-    plugins: [...config.plugins, createProjectBoundaryPlugin(snapshotDirectory, dependencies)],
+    plugins: [...config.plugins, createProjectBoundaryPlugin(snapshotDirectory, dependencies, projectRemotionModule)],
     module: {...config.module, rules: config.module.rules.map((rule) => ({
       ...rule,
       use: Array.isArray(rule.use) ? rule.use.map((loader) => {
@@ -157,6 +159,10 @@ export function createPreviewRuntime({dataDir = path.join(repoRoot, '.local', 's
     const filename = await readonlyFile(record.directory, relative);
     if (!filename) {response.writeHead(404); response.end(); return true;}
     const bytes = await readFile(filename);
+    if (relative.startsWith('public/assets/') && path.extname(filename) === '.webm') {
+      sendAssetBytes(request, response, {bytes, mimeType: 'video/webm'});
+      return true;
+    }
     response.setHeader('Content-Type', mimeTypes[path.extname(filename).toLowerCase()] ?? 'application/octet-stream');
     response.setHeader('Content-Length', bytes.length);
     if (relative === 'player.html') {
@@ -218,11 +224,15 @@ export function createPreviewRuntime({dataDir = path.join(repoRoot, '.local', 's
         assetUrls[asset.id] = `/previews/${previewId}/${asset.relativePath}`;
       }
       const inputProps = {composition: project.composition, backgroundColor: project.edits.backgroundColor,
-        layers: project.edits.layers, assets: project.assets, assetUrls};
+        layers: project.edits.layers, assets: project.assets, assetUrls,
+        ...(project.edits.videoLayers ? {videoLayers: project.edits.videoLayers} : {})};
       const snapshot = {previewId, projectId: project.id, revision: project.revision, previewProtocolVersion: PREVIEW_PROTOCOL_VERSION, layerMetadata,
         composition: project.composition, inputProps, frame: Math.max(0, Math.min(project.composition.durationInFrames - 1, Math.floor(frame))),
         parentOrigins: trustedParents};
       await writeFile(path.join(directory, 'preview-entry.tsx'), createPreviewPlayerSource());
+      await copyFile(new URL('../../studio-runtime/src/video-layer.mjs', import.meta.url), path.join(directory, 'studio-video-layer.mjs'));
+      const projectRemotionModule = project.assets.some((asset) => asset.video) ? path.join(directory, 'studio-remotion.tsx') : undefined;
+      if (projectRemotionModule) await writeFile(projectRemotionModule, videoCompositionSource);
       await writeFile(path.join(directory, 'snapshot.json'), JSON.stringify(snapshot));
       await writeFile(path.join(directory, 'player.html'), createPreviewPlayerHtml(snapshot));
       const record = {previewId, projectId: project.id, revision: project.revision, directory, previewProtocolVersion: PREVIEW_PROTOCOL_VERSION,
@@ -231,7 +241,7 @@ export function createPreviewRuntime({dataDir = path.join(repoRoot, '.local', 's
       stage = 'compile';
       await bundle({entryPoint: path.join(directory, project.source.entryPoint), rootDir: repoRoot,
         publicDir: path.join(directory, 'public'), outDir: path.join(directory, 'render'),
-        enableCaching: false, webpackOverride: webpackFor(directory)});
+        enableCaching: false, webpackOverride: webpackFor(directory, projectRemotionModule)});
       const served = await validationServer();
       server = served.server;
       browser = await openBrowser('chrome', {browserExecutable});
@@ -308,7 +318,7 @@ export function createPreviewRuntime({dataDir = path.join(repoRoot, '.local', 's
     if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Preview storage must be a regular directory.');
     const sourceHash = createHash('sha256').update(JSON.stringify(project.source)).digest('hex');
     const expectedProps = {composition: project.composition, backgroundColor: project.edits.backgroundColor,
-      layers: project.edits.layers, assets: project.assets};
+      layers: project.edits.layers, assets: project.assets, videoLayers: project.edits.videoLayers};
     const matches = [];
     for (const item of await readdir(root, {withFileTypes: true})) {
       if (!item.isDirectory() || !UUID.test(item.name)) continue;
@@ -328,7 +338,7 @@ export function createPreviewRuntime({dataDir = path.join(repoRoot, '.local', 's
       try {if (!isDeepStrictEqual(normalizedParentOrigins(recordedParents), trustedParents)) continue;} catch {continue;}
       const props = record.inputProps;
       const snapshotProps = props && {composition: props.composition, backgroundColor: props.backgroundColor,
-        layers: props.layers, assets: props.assets};
+        layers: props.layers, assets: props.assets, videoLayers: props.videoLayers};
       if (!isDeepStrictEqual(snapshotProps, expectedProps)) continue;
       if (!await readonlyFile(record.directory, 'player.html')
         || !await readonlyFile(record.directory, 'render/player.js')) continue;

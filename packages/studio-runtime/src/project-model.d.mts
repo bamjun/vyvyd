@@ -28,7 +28,10 @@ export type ProjectAsset = {
   size: number;
   relativePath: string;
   createdAt: string;
+  video?: {width: number; height: number; fps: number; durationInSeconds: number};
 };
+
+export type StudioVideoLayers = Record<string, {assetId: string}>;
 
 export type ProjectDocument = ProjectSettings & {
   schemaVersion: 1;
@@ -38,12 +41,14 @@ export type ProjectDocument = ProjectSettings & {
   updatedAt: string;
   source: {entryPoint: 'src/Root.tsx'; files: Record<string, string>};
   assets: ProjectAsset[];
-  edits: {backgroundColor: string; layers: Record<string, unknown>};
+  edits: {backgroundColor: string; layers: Record<string, unknown>; videoLayers?: StudioVideoLayers};
 };
 
 export const PROJECT_SCHEMA_VERSION: 1;
 export const MAX_SOURCE_FILES: 20;
 export const MAX_SOURCE_BYTES: number;
+export const MAX_VIDEO_LAYERS: number;
+export function validateVideoLayers(input: unknown, assets?: ProjectAsset[]): StudioVideoLayers;
 export function validateProjectSettings(input: unknown): ProjectSettings;
 export function validateProjectDocument(input: unknown): ProjectDocument;
 export function createProjectDocument(

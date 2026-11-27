@@ -7,7 +7,7 @@ const output = path.resolve(packageRoot, 'dist');
 const companionOutput = path.join(output, 'studio-companion', 'src');
 const runtimeOutput = path.join(output, 'studio-runtime', 'src');
 const runtimeSource = path.resolve(packageRoot, '..', 'studio-runtime', 'src');
-const sharedFiles = ['project-model.mjs', 'export-model.mjs', 'dom-layer-geometry.mjs'];
+const sharedFiles = ['project-model.mjs', 'export-model.mjs', 'dom-layer-geometry.mjs', 'video-layer.mjs'];
 
 // Only the package's own generated dist directory may be replaced.
 if (path.dirname(output) !== path.resolve(packageRoot) || path.basename(output) !== 'dist') {

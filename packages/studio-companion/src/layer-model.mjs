@@ -1,16 +1,19 @@
 import {StudioStoreError} from './project-store.mjs';
+import {readVideoLayerDefinitions} from '../../studio-runtime/src/video-layer.mjs';
 
 const properties = new Set(['x', 'y', 'width', 'height', 'rotation', 'scale', 'opacity', 'text', 'fontSize', 'color', 'assetId', 'hidden', 'locked', 'zIndex']);
 const forbidden = new Set(['__proto__', 'constructor', 'prototype']);
 const fail = (message) => {throw new StudioStoreError('INVALID_LAYERS', message);};
 const plain = (value) => value && typeof value === 'object' && !Array.isArray(value) && [Object.prototype, null].includes(Object.getPrototypeOf(value));
 
-function validateValue(key, value, assets) {
-  if (['hidden', 'locked'].includes(key)) {
+function validateValue(key, value, assets, type) {
+  if (['hidden', 'locked', 'loop'].includes(key)) {
     if (typeof value !== 'boolean') fail(`${key} 값은 true 또는 false여야 합니다.`);
   } else if (['text', 'color', 'assetId'].includes(key)) {
     if (typeof value !== 'string' || value.length > (key === 'text' ? 10000 : 128)) fail(`${key} 값은 지원 범위의 문자열이어야 합니다.`);
-    if (key === 'assetId' && !assets.some((asset) => asset.id === value)) fail('프로젝트에 등록된 이미지 ID가 필요합니다.');
+    if (key === 'assetId' && !assets.some((asset) => asset.id === value && (type === 'video' ? Boolean(asset.video) : !asset.video))) {
+      fail(type === 'video' ? '프로젝트에 등록된 WebM 영상 ID가 필요합니다.' : '프로젝트에 등록된 이미지 ID가 필요합니다.');
+    }
     if (key === 'color' && !/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(value)) fail('색상은 #RRGGBB 또는 #RRGGBBAA 형식이어야 합니다.');
   } else {
     if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > 100000) fail(`${key} 값은 유한한 숫자여야 합니다.`);
@@ -21,13 +24,14 @@ function validateValue(key, value, assets) {
 }
 
 export function readLayerRegistry(project) {
+  const managed = readVideoLayerDefinitions(project.assets, project.composition, project.edits.videoLayers);
   const source = project.source.files['src/layers.json'];
-  if (source === undefined) return [];
+  if (source === undefined) return managed;
   let layers;
   try {layers = JSON.parse(source);} catch {fail('src/layers.json에서 레이어 목록을 읽을 수 없습니다.');}
   if (!Array.isArray(layers) || layers.length > 200) fail('레이어 목록은 최대 200개인 JSON 배열이어야 합니다.');
-  const ids = new Set();
-  return layers.map((layer) => {
+  const ids = new Set(managed.map((layer) => layer.id));
+  const sourceLayers = layers.map((layer) => {
     if (!plain(layer) || Object.keys(layer).some((key) => !['id', 'type', 'label', 'editable', 'defaults'].includes(key))) fail('레이어 정의 형식이 올바르지 않습니다.');
     if (typeof layer.id !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,119}$/.test(layer.id) || forbidden.has(layer.id) || ids.has(layer.id)) fail('레이어 ID는 고유한 영문·숫자·밑줄·하이픈 문자열이어야 합니다.');
     ids.add(layer.id);
@@ -41,6 +45,7 @@ export function readLayerRegistry(project) {
     }
     return {id: layer.id, type: layer.type, label: layer.label.trim(), editable: [...layer.editable], defaults: {...layer.defaults}};
   });
+  return [...sourceLayers, ...managed];
 }
 
 export function applyLayerEdits(project, patch = {}) {
@@ -56,12 +61,12 @@ export function applyLayerEdits(project, patch = {}) {
     const edited = {...layers[id]};
     for (const [key, value] of Object.entries(values)) {
       if (value === null) {
-        if (!properties.has(key)) fail(`지원하지 않는 편집 속성: ${key}`);
+        if (!properties.has(key) && !layer.editable.includes(key)) fail(`지원하지 않는 편집 속성: ${key}`);
         delete edited[key];
         continue;
       }
       if (!layer.editable.includes(key)) fail(`${id} 레이어는 ${key} 편집을 지원하지 않습니다.`);
-      validateValue(key, value, project.assets); edited[key] = value;
+      validateValue(key, value, project.assets, layer.type); edited[key] = value;
     }
     layers[id] = edited;
   }
@@ -76,7 +81,7 @@ export function validateLayerEdits(project) {
     if (!plain(values)) fail('레이어별 편집 값은 JSON 객체여야 합니다.');
     for (const [key, value] of Object.entries(values)) {
       if (!layer.editable.includes(key)) fail(`${id} 레이어는 ${key} 편집을 지원하지 않습니다.`);
-      validateValue(key, value, project.assets);
+      validateValue(key, value, project.assets, layer.type);
     }
   }
 }

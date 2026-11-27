@@ -67,6 +67,15 @@ async function request<T>(path: string, init: RequestInit = {}, timeoutMs = 1500
 
 const json = (body: unknown): RequestInit => ({headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
 
+export const STUDIO_ASSET_ACCEPT = 'image/png,image/jpeg,image/webp,image/gif,video/webm,.webm';
+export const STUDIO_ASSET_MAX_BYTES = 20 * 1024 * 1024;
+const studioAssetTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'video/webm']);
+export const studioAssetMimeType = (file: File) => {
+  if (studioAssetTypes.has(file.type)) return file.type;
+  if ((!file.type || file.type === 'application/octet-stream') && /\.webm$/i.test(file.name)) return 'video/webm';
+  return null;
+};
+
 export const studioApi = {
   health: () => request<{service: string; status: string; protocolVersion: number}>('/health', {}, 15000, false),
   storage: () => request<StudioStorage>('/storage', {}, 5000, false),
@@ -85,9 +94,12 @@ export const studioApi = {
   historyPreview: (id: string, revision: number) => request<ProjectHistoryPreview>(`/projects/${encodeURIComponent(id)}/history/${revision}/preview`, {method: 'POST', ...json({})}, 180000),
   receipt: (id: string, requestId: string) => request<{projectId: string; requestId: string; appliedRevision: number; kind: 'update' | 'upload'}>(`/projects/${encodeURIComponent(id)}/requests/${encodeURIComponent(requestId)}`),
   restore: (id: string, targetRevision: number, expectedRevision: number, requestId: string) => request<ProjectRestoreResult>(`/projects/${encodeURIComponent(id)}/restore`, {method: 'POST', ...json({targetRevision, expectedRevision, requestId})}, 180000),
-  addAsset: (project: ProjectDocument, file: File) => request<ProjectDocument>(`/projects/${encodeURIComponent(project.id)}/assets`, {
-    method: 'POST', body: file,
-    headers: {'Content-Type': file.type || 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name), 'X-Expected-Revision': String(project.revision)},
-  }),
+  addAsset: (project: ProjectDocument, file: File) => {
+    const mimeType = studioAssetMimeType(file);
+    return request<ProjectDocument>(`/projects/${encodeURIComponent(project.id)}/assets`, {
+      method: 'POST', body: file,
+      headers: {'Content-Type': mimeType || 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name), 'X-Expected-Revision': String(project.revision)},
+    }, mimeType === 'video/webm' ? 180000 : 15000);
+  },
   assetUrl: (projectId: string, assetId: string) => studioFileUrl(`/projects/${encodeURIComponent(projectId)}/assets/${encodeURIComponent(assetId)}`),
 };

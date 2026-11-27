@@ -1,7 +1,9 @@
+import {readVideoLayerDefinitions} from './video-layer.mjs';
+
 const properties = ['x', 'y', 'width', 'height', 'rotation', 'scale', 'opacity', 'text', 'fontSize', 'color', 'assetId', 'hidden', 'locked', 'zIndex'];
 const numericProperties = new Set(properties.filter((key) => !['text', 'color', 'assetId', 'hidden', 'locked'].includes(key)));
 const forbidden = new Set(['__proto__', 'constructor', 'prototype']);
-const fallback = {x: 0, y: 0, width: 100, height: 100, rotation: 0, scale: 1, opacity: 1, text: '', fontSize: 32, color: '#ffffff', assetId: '', hidden: false, locked: false, zIndex: 0};
+const fallback = {x: 0, y: 0, width: 100, height: 100, rotation: 0, scale: 1, opacity: 1, text: '', fontSize: 32, color: '#ffffff', assetId: '', hidden: false, locked: false, zIndex: 0, loop: true};
 const plain = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
   && [Object.prototype, null].includes(Object.getPrototypeOf(value));
 const fail = (message) => {throw new TypeError(message);};
@@ -16,23 +18,24 @@ export function parseLayerNumber(property, text) {
   return number;
 }
 
-function validValue(property, value, assets) {
-  if (['hidden', 'locked'].includes(property)) return typeof value === 'boolean';
+function validValue(property, value, assets, type) {
+  if (['hidden', 'locked', 'loop'].includes(property)) return typeof value === 'boolean';
   if (numericProperties.has(property)) return typeof value === 'number' && parseLayerNumber(property, String(value)) !== null;
   if (typeof value !== 'string' || value.length > (property === 'text' ? 10000 : 128)) return false;
   if (property === 'color') return /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(value);
-  if (property === 'assetId') return assets.some((asset) => asset.id === value);
+  if (property === 'assetId') return assets.some((asset) => asset.id === value && (type === 'video' ? Boolean(asset.video) : !asset.video));
   return property === 'text';
 }
 
-export function readStudioLayerRegistry(project) {
+export function readStudioLayerRegistry(project, videoLayers = project?.edits?.videoLayers) {
+  const managed = project && videoLayers ? readVideoLayerDefinitions(project.assets, project.composition, videoLayers) : [];
   const source = project?.source?.files?.['src/layers.json'];
-  if (source === undefined) return [];
+  if (source === undefined) return managed;
   let layers;
   try {layers = JSON.parse(source);} catch {fail('편집할 레이어 목록을 읽을 수 없습니다.');}
   if (!Array.isArray(layers) || layers.length > 200) fail('레이어 목록은 최대 200개의 배열이어야 합니다.');
-  const ids = new Set();
-  return layers.map((layer) => {
+  const ids = new Set(managed.map((layer) => layer.id));
+  const sourceLayers = layers.map((layer) => {
     if (!plain(layer) || Object.keys(layer).some((key) => !['id', 'type', 'label', 'editable', 'defaults'].includes(key))) fail('레이어 정의 형식이 올바르지 않습니다.');
     if (typeof layer.id !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,119}$/.test(layer.id) || forbidden.has(layer.id) || ids.has(layer.id)) fail('레이어 ID가 올바르지 않거나 중복되었습니다.');
     ids.add(layer.id);
@@ -45,6 +48,7 @@ export function readStudioLayerRegistry(project) {
     }
     return {id: layer.id, type: layer.type, label: layer.label.trim(), editable: [...layer.editable], defaults: {...layer.defaults}};
   });
+  return [...sourceLayers, ...managed];
 }
 
 export function getEffectiveLayerValues(layer, edits) {
@@ -81,7 +85,7 @@ export function rebaseStudioLayerDraft(baseEdits, draftEdits, latestEdits, regis
       const beforeHas = Object.hasOwn(before, property);
       const afterHas = Object.hasOwn(after, property) && after[property] !== null;
       if (beforeHas === afterHas && (!beforeHas || Object.is(before[property], after[property]))) continue;
-      if (!definition?.editable.includes(property) || (afterHas && !validValue(property, after[property], assets))) {
+      if (!definition?.editable.includes(property) || (afterHas && !validValue(property, after[property], assets, definition.type))) {
         discarded.push(`${definition?.label ?? id} (${property})`);
         continue;
       }

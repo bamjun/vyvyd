@@ -4,6 +4,7 @@ import {pipeline} from 'node:stream/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createProjectStore, DEFAULT_DATA_DIR, MAX_ASSET_BYTES, StudioStoreError} from './project-store.mjs';
+import {sendAssetBytes} from './asset-response.mjs';
 import {createStudioController} from './studio-controller.mjs';
 import {parseTool} from './codex-tools.mjs';
 import {createWorkerPreviewRuntime} from './worker-preview-runtime.mjs';
@@ -14,7 +15,7 @@ import {createRetainedArtifacts} from './retained-artifacts.mjs';
 
 const DEFAULT_ORIGINS = ['http://localhost:5173', 'http://127.0.0.1:5173', 'https://vyvyd.pages.dev'];
 const JSON_BODY_LIMIT = 8 * 1024 * 1024;
-const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const ASSET_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'video/webm']);
 const error = (code, message, statusCode = 400) => new StudioStoreError(code, message, statusCode);
 const contentType = (request) => String(request.headers['content-type'] ?? '').split(';', 1)[0].trim().toLowerCase();
 
@@ -139,7 +140,7 @@ export function createStudioServer({dataDir = DEFAULT_DATA_DIR, allowedOrigins =
           }
           response.setHeader('Access-Control-Allow-Origin', previewOrigin);
           response.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
-          response.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+          response.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range');
           response.setHeader('Access-Control-Max-Age', '600');
           if (request.headers['access-control-request-private-network'] === 'true') response.setHeader('Access-Control-Allow-Private-Network', 'true');
           response.writeHead(204); response.end(); return;
@@ -161,7 +162,7 @@ export function createStudioServer({dataDir = DEFAULT_DATA_DIR, allowedOrigins =
       }
       if (request.method === 'OPTIONS') {
         response.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, DELETE, OPTIONS');
-        response.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-File-Name, X-Expected-Revision, X-Studio-Storage-Id');
+        response.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range, X-File-Name, X-Expected-Revision, X-Studio-Storage-Id');
         response.setHeader('Access-Control-Max-Age', '600');
         if (request.headers['access-control-request-private-network'] === 'true') response.setHeader('Access-Control-Allow-Private-Network', 'true');
         response.writeHead(204);
@@ -416,7 +417,7 @@ export function createStudioServer({dataDir = DEFAULT_DATA_DIR, allowedOrigins =
       if (uploadRoute) {
         if (request.method !== 'POST') throw error('METHOD_NOT_ALLOWED', '지원하지 않는 요청 방식입니다.', 405);
         const mimeType = contentType(request);
-        if (!IMAGE_TYPES.has(mimeType)) throw error('UNSUPPORTED_IMAGE_TYPE', 'PNG, JPEG, WebP, GIF 파일만 추가할 수 있습니다.', 415);
+        if (!ASSET_TYPES.has(mimeType)) throw error('UNSUPPORTED_IMAGE_TYPE', 'PNG, JPEG, WebP, GIF 또는 VP9 알파 WebM 파일을 추가할 수 있습니다.', 415);
         let name;
         try {name = decodeURIComponent(String(request.headers['x-file-name'] ?? ''));} catch {throw error('INVALID_FILE_NAME', '파일 이름을 읽을 수 없습니다.');}
         const header = request.headers['x-expected-revision'];
@@ -431,6 +432,11 @@ export function createStudioServer({dataDir = DEFAULT_DATA_DIR, allowedOrigins =
       if (assetRoute) {
         if (!['GET', 'HEAD'].includes(request.method)) throw error('METHOD_NOT_ALLOWED', '지원하지 않는 요청 방식입니다.', 405);
         const {asset, bytes} = await store.readAsset(assetRoute[1], assetRoute[2]);
+        if (asset.video) {
+          response.setHeader('Access-Control-Expose-Headers', 'X-Studio-Storage-Id, Accept-Ranges, Content-Range');
+          sendAssetBytes(request, response, {bytes, mimeType: asset.mimeType});
+          return;
+        }
         response.writeHead(200, {'Content-Type': asset.mimeType, 'Content-Length': bytes.length});
         response.end(request.method === 'HEAD' ? undefined : bytes);
         return;

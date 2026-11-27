@@ -94,7 +94,7 @@ export function createStudioController({store, runtime, origin = () => 'http://1
       return previous.promise;
     }
     const promise = (async () => {
-      const kind = tool === 'studio_add_image' ? 'upload' : 'update';
+      const kind = tool === 'studio_add_image' || tool === 'studio_add_video' ? 'upload' : 'update';
       const repeated = await replay(projectId, requestId, fingerprint, kind);
       if (repeated) return repeated;
       const project = await store.readProject(projectId);
@@ -209,7 +209,7 @@ export function createStudioController({store, runtime, origin = () => 'http://1
       requestId = requestIdFor(requestId);
       const result = await mutate('studio_restore_version', {projectId: id, targetRevision, expectedRevision, requestId}, async (project, receipt) => {
         const target = await store.readHistory(project.id, targetRevision);
-        // Restore authored state while retaining every image uploaded since that version.
+        // Restore authored state while retaining every asset uploaded since that version.
         const candidate = {...project, name: target.name, composition: target.composition,
           source: target.source, edits: target.edits};
         return compileAndCommit(project, candidate, receipt);
@@ -233,6 +233,7 @@ export function createStudioController({store, runtime, origin = () => 'http://1
       }
       if (name === 'studio_read_asset') {
         const {asset, bytes} = await store.readAsset(args.projectId, args.assetId);
+        if (asset.video) return {metadata: asset};
         return {image: {mimeType: asset.mimeType, data: bytes.toString('base64')}, metadata: asset};
       }
       if (name === 'studio_get_status') return controller.status(args.projectId);
@@ -245,14 +246,16 @@ export function createStudioController({store, runtime, origin = () => 'http://1
         return compileAndCommit(project, candidate, receipt);
       });
       if (name === 'studio_update_edits') return mutate(name, args, async (project, receipt) => {
-        const candidate = {...project, edits: {backgroundColor: args.backgroundColor ?? project.edits.backgroundColor, layers: applyLayerEdits(project, args.layerEdits ?? {})}};
+        const candidate = {...project, edits: {...project.edits, backgroundColor: args.backgroundColor ?? project.edits.backgroundColor, layers: applyLayerEdits(project, args.layerEdits ?? {})}};
         return compileAndCommit(project, candidate, receipt);
       });
-      if (name === 'studio_add_image') return mutate(name, args, async (project, receipt) => {
-        if (args.base64.length > Math.ceil(MAX_ASSET_BYTES / 3) * 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(args.base64)) throw error('INVALID_IMAGE', '20 MiB 이하 이미지의 정확한 base64 데이터가 필요합니다.');
+      if (name === 'studio_add_image' || name === 'studio_add_video') return mutate(name, args, async (project, receipt) => {
+        const mimeType = name === 'studio_add_video' ? 'video/webm' : args.mimeType;
+        const invalid = name === 'studio_add_video' ? 'INVALID_VIDEO' : 'INVALID_IMAGE';
+        if (args.base64.length > Math.ceil(MAX_ASSET_BYTES / 3) * 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(args.base64)) throw error(invalid, '20 MiB 이하 파일의 정확한 base64 데이터가 필요합니다.');
         const bytes = Buffer.from(args.base64, 'base64');
-        if (bytes.toString('base64') !== args.base64) throw error('INVALID_IMAGE', '정확한 base64 이미지 데이터가 필요합니다.');
-        const saved = await store.uploadAsset(project.id, {expectedRevision: project.revision, name: args.name, mimeType: args.mimeType, bytes, ...receipt});
+        if (bytes.toString('base64') !== args.base64) throw error(invalid, '정확한 base64 파일 데이터가 필요합니다.');
+        const saved = await store.uploadAsset(project.id, {expectedRevision: project.revision, name: args.name, mimeType, bytes, ...receipt});
         void controller.refresh(saved.id, saved.revision).catch(() => undefined);
         return {project: summary(saved), appliedRevision: saved.revision, replayed: false, compile: publicState(saved.id)};
       });

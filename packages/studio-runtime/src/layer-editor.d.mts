@@ -1,14 +1,14 @@
-import type {ProjectDocument} from './project-model.mjs';
+import type {ProjectDocument, StudioVideoLayers} from './project-model.mjs';
 
-export type StudioLayerProperty = 'x' | 'y' | 'width' | 'height' | 'rotation' | 'scale' | 'opacity' | 'text' | 'fontSize' | 'color' | 'assetId' | 'hidden' | 'locked' | 'zIndex';
+export type StudioLayerProperty = 'x' | 'y' | 'width' | 'height' | 'rotation' | 'scale' | 'opacity' | 'text' | 'fontSize' | 'color' | 'assetId' | 'hidden' | 'locked' | 'zIndex' | 'loop';
 export type StudioLayerValues = {
   x: number; y: number; width: number; height: number; rotation: number; scale: number;
   opacity: number; text: string; fontSize: number; color: string; assetId: string;
-  hidden: boolean; locked: boolean; zIndex: number;
+  hidden: boolean; locked: boolean; zIndex: number; loop: boolean;
 };
 export type StudioLayerDefinition = {
   id: string;
-  type: 'text' | 'image' | 'shape' | 'group';
+  type: 'text' | 'image' | 'shape' | 'group' | 'video';
   label: string;
   editable: StudioLayerProperty[];
   defaults: Partial<StudioLayerValues>;
@@ -24,7 +24,7 @@ export type LayerGeometry = {
   groupId: string | null; siblingGroupId?: string; movable: boolean; locked?: boolean; parentBasis: ParentBasis;
   transform?: LayerTransformGeometry;
 };
-export function readStudioLayerRegistry(project: ProjectDocument): StudioLayerDefinition[];
+export function readStudioLayerRegistry(project: ProjectDocument, videoLayers?: StudioVideoLayers): StudioLayerDefinition[];
 export function getEffectiveLayerValues(layer: StudioLayerDefinition, edits: Record<string, unknown>): StudioLayerValues;
 export function parseLayerNumber(property: StudioLayerProperty, text: string): number | null;
 export function inverseTransformDelta(parentBasis: ParentBasis, delta: {x: number; y: number}): {x: number; y: number} | null;

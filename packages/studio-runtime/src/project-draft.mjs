@@ -1,8 +1,8 @@
-import {validateProjectDocument, validateProjectSettings} from './project-model.mjs';
+import {MAX_VIDEO_LAYERS, validateProjectDocument, validateProjectSettings, validateVideoLayers} from './project-model.mjs';
 import {parseLayerNumber, readStudioLayerRegistry, rebaseStudioLayerDraft} from './layer-editor.mjs';
 
 const fieldNames = ['name', 'width', 'height', 'fps', 'seconds', 'backgroundColor'];
-const properties = new Set(['x', 'y', 'width', 'height', 'rotation', 'scale', 'opacity', 'text', 'fontSize', 'color', 'assetId', 'hidden', 'locked', 'zIndex']);
+const properties = new Set(['x', 'y', 'width', 'height', 'rotation', 'scale', 'opacity', 'text', 'fontSize', 'color', 'assetId', 'hidden', 'locked', 'zIndex', 'loop']);
 const forbidden = new Set(['__proto__', 'constructor', 'prototype']);
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const fail = () => {throw new TypeError('프로젝트 초안 형식이 올바르지 않습니다.');};
@@ -27,7 +27,7 @@ function fields(value) {
 
 function layerValue(property, value) {
   if (!properties.has(property)) return false;
-  if (['hidden', 'locked'].includes(property)) return typeof value === 'boolean';
+  if (['hidden', 'locked', 'loop'].includes(property)) return typeof value === 'boolean';
   if (['text', 'color', 'assetId'].includes(property)) {
     if (typeof value !== 'string' || value.length > (property === 'text' ? 10000 : 128)) return false;
     return property !== 'color' || /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(value);
@@ -36,9 +36,10 @@ function layerValue(property, value) {
 }
 
 function snapshot(value, project) {
-  const input = object(value, ['fields', 'layers']);
-  if (!plain(input.layers) || Object.keys(input.layers).length > 200) fail();
-  const definitions = project ? new Map(readStudioLayerRegistry(project).map((layer) => [layer.id, layer])) : null;
+  const input = object(value, ['fields', 'layers', 'videoLayers']);
+  if (!plain(input.layers) || Object.keys(input.layers).length > 200 + MAX_VIDEO_LAYERS) fail();
+  const videoLayers = validateVideoLayers(input.videoLayers ?? {}, project?.assets);
+  const definitions = project ? new Map(readStudioLayerRegistry(project, videoLayers).map((layer) => [layer.id, layer])) : null;
   const layers = {};
   for (const [id, values] of Object.entries(input.layers)) {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,119}$/.test(id) || forbidden.has(id) || !plain(values)) fail();
@@ -47,12 +48,13 @@ function snapshot(value, project) {
     const result = {};
     for (const [property, value] of Object.entries(values)) {
       if (!layerValue(property, value) || (definition && !definition.editable.includes(property))) fail();
-      if (project && property === 'assetId' && !project.assets.some((asset) => asset.id === value)) fail();
+      if (project && property === 'assetId' && !project.assets.some((asset) => asset.id === value
+        && (definition?.type === 'video' ? Boolean(asset.video) : !asset.video))) fail();
       result[property] = value;
     }
     layers[id] = result;
   }
-  return {fields: fields(input.fields), layers};
+  return {fields: fields(input.fields), layers, ...(Object.keys(videoLayers).length ? {videoLayers} : {})};
 }
 
 const positiveInteger = (value) => Number.isSafeInteger(value) && value >= 1;
@@ -77,6 +79,7 @@ export function studioDraftForProject(project) {
       backgroundColor: document.edits.backgroundColor,
     },
     layers: document.edits.layers,
+    videoLayers: document.edits.videoLayers,
   }, document);
 }
 
@@ -84,9 +87,35 @@ export function rebaseStudioDraft(baseSnapshot, draftSnapshot, latestDoc) {
   const base = snapshot(baseSnapshot);
   const draft = snapshot(draftSnapshot);
   const latest = studioDraftForProject(latestDoc);
-  const rebased = rebaseStudioLayerDraft(base.layers, draft.layers, latest.layers, readStudioLayerRegistry(latestDoc), latestDoc.assets);
+  const videoLayers = {...latest.videoLayers};
+  const localBase = base.videoLayers ?? {};
+  const localDraft = draft.videoLayers ?? {};
+  const discarded = [];
+  for (const id of Object.keys(localBase)) {
+    if (!Object.hasOwn(localDraft, id)) delete videoLayers[id];
+  }
+  for (const [id, layer] of Object.entries(localDraft)) {
+    if (layer.assetId === localBase[id]?.assetId) continue;
+    if ((!Object.hasOwn(videoLayers, id) && Object.keys(videoLayers).length >= MAX_VIDEO_LAYERS)
+      || !latestDoc.assets.some((asset) => asset.id === layer.assetId && asset.video)) {
+      discarded.push(id);
+      continue;
+    }
+    videoLayers[id] = layer;
+  }
+  const registry = readStudioLayerRegistry(latestDoc, videoLayers);
+  const latestLayers = {...latest.layers};
+  const baseLayers = {...base.layers};
+  for (const id of Object.keys(latest.videoLayers ?? {})) {
+    if (!Object.hasOwn(videoLayers, id)) delete latestLayers[id];
+  }
+  for (const id of Object.keys(localBase)) {
+    if (!Object.hasOwn(localDraft, id)) delete baseLayers[id];
+  }
+  const rebased = rebaseStudioLayerDraft(baseLayers, draft.layers, latestLayers, registry, latestDoc.assets);
   const mergedFields = Object.fromEntries(fieldNames.map((key) => [key, draft.fields[key] !== base.fields[key] ? draft.fields[key] : latest.fields[key]]));
-  return {snapshot: {fields: mergedFields, layers: rebased.layers}, discarded: rebased.discarded};
+  return {snapshot: {fields: mergedFields, layers: rebased.layers, ...(Object.keys(videoLayers).length ? {videoLayers} : {})},
+    discarded: [...discarded, ...rebased.discarded]};
 }
 
 function projectFromSubmitted(base, submitted) {
@@ -97,7 +126,8 @@ function projectFromSubmitted(base, submitted) {
     id: 'Poster', width: Number(field.width), height: Number(field.height), fps,
     durationInFrames: Math.round(Number(field.seconds) * fps),
   }});
-  return validateProjectDocument({...base, ...settings, edits: {backgroundColor: field.backgroundColor, layers: submitted.layers}});
+  return validateProjectDocument({...base, ...settings, edits: {backgroundColor: field.backgroundColor, layers: submitted.layers,
+    videoLayers: submitted.videoLayers}});
 }
 
 export function parseStoredStudioDraft(value) {

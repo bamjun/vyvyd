@@ -51,6 +51,7 @@ function mount(initial) {
   const hook = load(hookCode, (name) => {
     if (name === 'react') return React;
     if (name.endsWith('/edit-history.mjs')) return editHistory;
+    if (name.endsWith('/project-model.mjs')) return projectModel;
     if (name.endsWith('/project-draft.mjs')) return projectDraft;
     if (name.endsWith('/layer-editor.mjs')) return layerEditor;
     if (name.endsWith('/layer-transform.mjs')) return layerTransform;
@@ -72,6 +73,43 @@ function mount(initial) {
 
 const first = makeProject('첫 포스터','d5376239-b6e0-461f-944d-33747b8d5d38');
 const second = makeProject('두 번째','59517e04-3cba-4371-ba8b-9497623a3cd3');
+
+test('undo and removal explicitly clear an unsaved video layer from the current preview', async () => {
+  const asset = {id: '01a0e519-0fc9-4b51-92c2-cfc495a503ee', name: 'cat.webm', mimeType: 'video/webm',
+    size: 1024, relativePath: 'assets/01a0e519-0fc9-4b51-92c2-cfc495a503ee.webm', createdAt: first.createdAt,
+    video: {width: 80, height: 100, fps: 24, durationInSeconds: 1}};
+  const host = mount([{...first, assets: [asset]}]);
+  try {
+    host.api.status = async () => ({revision: first.revision, compile: {
+      state: 'ready', revision: first.revision, previewUrl: 'http://127.0.0.1:4180/previews/test/player.html',
+    }, mcp: {}});
+    await host.settle();
+    await host.value.openProject(first.id);
+    host.render();
+
+    host.value.addVideoLayer(asset.id);
+    host.render();
+    const id = host.value.selectedLayer;
+    assert.equal(host.value.registry.find((layer) => layer.id === id)?.type, 'video');
+    assert.deepEqual(host.value.previewEdits.videoLayers, {[id]: {assetId: asset.id}});
+
+    host.value.undo();
+    host.render();
+    assert.deepEqual(host.value.previewEdits.videoLayers, {});
+    assert.equal(host.value.dirty, false);
+
+    host.value.redo();
+    host.render();
+    host.value.changeLayer(id, {loop: false, x: 42});
+    host.render();
+    assert.deepEqual(host.value.layerDraft[id], {loop: false, x: 42});
+    host.value.removeVideoLayer(id);
+    host.render();
+    assert.deepEqual(host.value.previewEdits.videoLayers, {});
+    assert.deepEqual(host.value.layerDraft, {});
+    assert.equal(host.value.dirty, false);
+  } finally {host.close();}
+});
 
 test('deleting another project preserves the current draft; deleting the current project clears only its selection', async () => {
   const host=mount([first,second]); try {
