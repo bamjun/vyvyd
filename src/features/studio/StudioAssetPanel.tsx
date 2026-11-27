@@ -1,5 +1,5 @@
 import {Film, Upload} from 'lucide-react';
-import type {RefObject} from 'react';
+import type {ReactNode, RefObject} from 'react';
 import type {ProjectAsset} from '../../../packages/studio-runtime/src/project-model.mjs';
 import {STUDIO_ASSET_ACCEPT, studioApi} from './studioApi';
 
@@ -17,9 +17,10 @@ type Props = {
   onUpload: (files: File[]) => void;
   onSelect: (id: string) => void;
   onAddLayer: (id: string) => void;
+  children?: ReactNode;
 };
 
-export default function StudioAssetPanel({projectId, assets, asset, input, uploadDisabled, addLayerDisabled, addLayerHint, onUpload, onSelect, onAddLayer}: Props) {
+export default function StudioAssetPanel({projectId, assets, asset, input, uploadDisabled, addLayerDisabled, addLayerHint, onUpload, onSelect, onAddLayer, children}: Props) {
   const selectedUrl = asset ? studioApi.assetUrl(projectId, asset.id) : undefined;
   return <section className="rounded-xl border border-white/10 p-4" aria-label="프로젝트 파일">
     <div className="flex flex-wrap items-center justify-between gap-3">
@@ -29,6 +30,7 @@ export default function StudioAssetPanel({projectId, assets, asset, input, uploa
         multiple className="sr-only" onChange={(event) => onUpload(Array.from(event.target.files ?? []))} />
     </div>
     <p className="mt-2 text-xs text-gray-500">PNG · JPG · WebP · GIF · 투명 WebM (VP9 Alpha), 파일당 20 MiB 이하.</p>
+    {children}
     {assets.length === 0 ? <p className="py-8 text-center text-sm text-gray-500">이미지나 투명 영상을 추가하세요.</p> :
       <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
         {assets.map((entry) => {

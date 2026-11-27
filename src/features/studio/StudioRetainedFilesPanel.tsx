@@ -91,6 +91,7 @@ export default function StudioRetainedFilesPanel({connected, isActive, onBusyCha
     return [...grouped.values()];
   }, [items]);
   const preview = items.find((item) => keyFor(item) === viewed);
+  const previewIsVideo = preview?.format === 'mp4' || preview?.format === 'webm';
   const previewGroup = preview && groups.find((group) => group.id === preview.projectId);
   const previewUrl = preview && fileUrl(preview, preview.previewUrl), downloadUrl = preview && fileUrl(preview, preview.downloadUrl);
   const remove = async (targets: RetainedArtifact[]) => {
@@ -144,7 +145,10 @@ export default function StudioRetainedFilesPanel({connected, isActive, onBusyCha
         })}</div>
       </>}
       {preview && previewUrl && <div className="space-y-2 rounded-lg border border-purple-400/20 bg-black/20 p-3" aria-label="보관 파일 미리보기"><p className="text-xs text-purple-200">{previewGroup?.name || `프로젝트 ${preview.projectId.slice(0, 8)}`} · 버전 {preview.revision}</p>
-        {preview.kind === 'preview' ? <div className="mx-auto w-full max-w-sm overflow-hidden rounded-lg bg-black" style={{aspectRatio: preview.composition?.width && preview.composition?.height ? `${preview.composition.width}/${preview.composition.height}` : '4/3', maxHeight: 480}}><iframe title="보관된 포스터 미리보기" src={previewUrl} sandbox="allow-scripts" referrerPolicy="origin" className="h-full w-full border-0" allow="autoplay; fullscreen" /></div> : preview.format === 'mp4' ? <video controls preload="metadata" src={previewUrl} className="max-h-96 w-full rounded-lg bg-black" /> : <img src={previewUrl} alt="보관된 출력 파일" className="max-h-96 w-full rounded-lg bg-black object-contain" />}
+        {preview.kind === 'preview' ? <div className="mx-auto w-full max-w-sm overflow-hidden rounded-lg bg-black" style={{aspectRatio: preview.composition?.width && preview.composition?.height ? `${preview.composition.width}/${preview.composition.height}` : '4/3', maxHeight: 480}}><iframe title="보관된 포스터 미리보기" src={previewUrl} sandbox="allow-scripts" referrerPolicy="origin" className="h-full w-full border-0" allow="autoplay; fullscreen" /></div>
+          : previewIsVideo ? <video controls playsInline preload="metadata" src={previewUrl}
+            className={`max-h-96 w-full rounded-lg ${preview.format === 'webm' ? 'bg-[repeating-conic-gradient(#282a32_0%_25%,#171820_0%_50%)] bg-[length:16px_16px]' : 'bg-black'}`} />
+            : <img src={previewUrl} alt="보관된 출력 파일" className="max-h-96 w-full rounded-lg bg-black object-contain" />}
         {downloadUrl && <a href={downloadUrl} download={preview.filename || `poster-${preview.revision}.${preview.format || 'png'}`} className={button}><Download size={13} />출력 파일 다운로드</a>}
         <button type="button" className={`${button} ml-2`} onClick={() => setViewed(null)}>닫기</button>
       </div>}

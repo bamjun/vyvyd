@@ -192,7 +192,7 @@ function App() {
             <div>
               <h4 className="font-semibold text-gray-200 mb-1">{activeTab === 'studio' ? '저장 버전으로 출력' : '탭을 옮겨도 작업 유지'}</h4>
               <p className="text-xs text-gray-400 leading-relaxed">
-                {activeTab === 'studio' ? 'PNG·GIF·MP4는 출력 시작 때의 저장본을 사용합니다. 출력 중에도 편집을 이어가고 작업별로 취소·재시도할 수 있습니다.' : '다른 도구로 이동해도 파일·설정·결과를 유지합니다. 진행 중인 작업은 계속되며 처리 화면에서 취소할 수 있습니다.'}
+                {activeTab === 'studio' ? 'PNG·GIF·MP4·WebM은 출력 시작 때의 저장본을 사용합니다. 출력 중에도 편집을 이어가고 작업별로 취소·재시도할 수 있습니다.' : '다른 도구로 이동해도 파일·설정·결과를 유지합니다. 진행 중인 작업은 계속되며 처리 화면에서 취소할 수 있습니다.'}
               </p>
             </div>
           </div>
@@ -204,7 +204,7 @@ function App() {
             <div>
               <h4 className="font-semibold text-gray-200 mb-1">{activeTab === 'studio' ? '이 컴퓨터에 보관' : '브라우저에서 처리'}</h4>
               <p className="text-xs text-gray-400 leading-relaxed">
-                {activeTab === 'studio' ? '프로젝트·이미지·저장 이력·출력 파일은 로컬 서비스가 디스크에 보관합니다. 프로젝트 파일을 다운로드해 다른 컴퓨터로 옮길 수 있습니다.' : '영상·이미지 변환은 브라우저 안에서 실행합니다. 최근 작업에 파일·설정·결과를 보관하며, 새로고침 뒤 이어서 작업할 수 있습니다.'}
+                {activeTab === 'studio' ? '프로젝트의 이미지·영상·저장 이력·출력 파일은 로컬 서비스가 디스크에 보관합니다. 프로젝트 파일을 다운로드해 다른 컴퓨터로 옮길 수 있습니다.' : '영상·이미지 변환은 브라우저 안에서 실행합니다. 최근 작업에 파일·설정·결과를 보관하며, 새로고침 뒤 이어서 작업할 수 있습니다.'}
               </p>
             </div>
           </div>

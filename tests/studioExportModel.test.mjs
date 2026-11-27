@@ -23,6 +23,16 @@ test('GIF sampling preserves full duration and loop options distinguish infinite
   assert.throws(() => validateExportOptions({format: 'gif', gifFps: 12}, {...composition, durationInFrames: 71}), /FPS/);
 });
 
+test('WebM defaults to alpha and uses the full composition length', () => {
+  assert.deepEqual(validateExportOptions({format: 'webm'}, composition),
+    {format: 'webm', width: 600, height: 800, transparent: true});
+  assert.equal(validateExportOptions({format: 'webm', transparent: false, backgroundColor: '#102030'}, composition).transparent, false);
+  assert.throws(() => validateExportOptions({format: 'webm', transparent: 'true'}, composition), /투명/);
+  assert.throws(() => validateExportOptions({format: 'webm', frame: 2}, composition), /프레임/);
+  assert.throws(() => validateExportOptions({format: 'webm', gifFps: 12}, composition), /GIF/);
+  assert.equal(exportFilename('한글', 3, {format: 'webm'}), '한글-v3.webm');
+});
+
 test('output workload bounds and safe download filenames reject oversized or unexpected settings', () => {
   assert.throws(() => validateExportOptions({format: 'png', width: 6000, height: 8000}, composition), /픽셀/);
   assert.throws(() => validateExportOptions({format: 'gif'}, {...composition, durationInFrames: 18000}), /너무 큽니다/);

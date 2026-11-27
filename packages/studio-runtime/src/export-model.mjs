@@ -3,6 +3,7 @@ export const MAX_EXPORT_FRAMES = 18_000;
 export const MAX_EXPORT_PIXEL_FRAMES = 8_000_000_000;
 export const MAX_GIF_PIXEL_FRAMES = 1_000_000_000;
 export const MAX_ACTIVE_EXPORTS = 8;
+export const EXPORT_MIME_TYPES = Object.freeze({png: 'image/png', gif: 'image/gif', mp4: 'video/mp4', webm: 'video/webm'});
 
 const plain = (value) => value && typeof value === 'object' && !Array.isArray(value)
   && [Object.prototype, null].includes(Object.getPrototypeOf(value)) && !Object.getOwnPropertySymbols(value).length;
@@ -21,7 +22,9 @@ export function validateExportOptions(value, composition) {
   if (!plain(value)) throw new TypeError('출력 설정은 객체여야 합니다.');
   const allowed = ['format', 'width', 'height', 'frame', 'transparent', 'gifFps', 'gifLoops', 'backgroundColor'];
   if (Object.keys(value).some((key) => !allowed.includes(key))) throw new TypeError('지원하지 않는 출력 설정입니다.');
-  if (!['png', 'gif', 'mp4'].includes(value.format)) throw new TypeError('PNG, GIF 또는 MP4 형식을 선택해 주세요.');
+  if (typeof value.format !== 'string' || !Object.hasOwn(EXPORT_MIME_TYPES, value.format)) {
+    throw new TypeError('PNG, GIF, MP4 또는 WebM 형식을 선택해 주세요.');
+  }
   const width = integer(value.width ?? composition.width, '출력 너비', 16, 8192);
   const height = integer(value.height ?? composition.height, '출력 높이', 16, 8192);
   if (width * composition.height !== height * composition.width) throw new RangeError('원본 비율을 유지하는 정수 크기를 입력해 주세요.');
@@ -32,13 +35,17 @@ export function validateExportOptions(value, composition) {
   if (value.backgroundColor !== undefined && (typeof value.backgroundColor !== 'string' || !/^#[0-9a-f]{6}$/i.test(value.backgroundColor))) {
     throw new TypeError('배경색은 #RRGGBB 형식으로 입력해 주세요.');
   }
+  if (value.format === 'png' || value.format === 'webm') {
+    if (value.transparent !== undefined && typeof value.transparent !== 'boolean') throw new TypeError('투명 배경 설정이 올바르지 않습니다.');
+    result.transparent = value.transparent ?? (value.format === 'webm');
+  } else if (value.transparent !== undefined) {
+    throw new TypeError('투명 배경 설정은 PNG와 WebM 출력에서 사용할 수 있습니다.');
+  }
   if (value.format === 'png') {
     if (value.gifFps !== undefined || value.gifLoops !== undefined) throw new TypeError('GIF 설정은 GIF 출력에서만 사용할 수 있습니다.');
     result.frame = integer(value.frame ?? 0, '출력 프레임', 0, composition.durationInFrames - 1);
-    if (value.transparent !== undefined && typeof value.transparent !== 'boolean') throw new TypeError('투명 배경 설정이 올바르지 않습니다.');
-    result.transparent = value.transparent ?? false;
   } else {
-    if (value.frame !== undefined || value.transparent !== undefined) throw new TypeError('프레임·투명 배경 설정은 PNG 출력에서만 사용할 수 있습니다.');
+    if (value.frame !== undefined) throw new TypeError('출력 프레임 선택은 PNG 출력에서만 사용할 수 있습니다.');
     integer(composition.durationInFrames, '영상 프레임 수', 1, MAX_EXPORT_FRAMES);
     const frames = value.format === 'gif'
       ? composition.durationInFrames / (composition.fps / (value.gifFps ?? composition.fps)) : composition.durationInFrames;

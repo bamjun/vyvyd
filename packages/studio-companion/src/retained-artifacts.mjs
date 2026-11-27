@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {lstat, readdir, readFile, realpath, rm} from 'node:fs/promises';
 import path from 'node:path';
+import {EXPORT_MIME_TYPES} from '../../studio-runtime/src/export-model.mjs';
 import {validateProjectDocument} from '../../studio-runtime/src/project-model.mjs';
 import {StudioStoreError} from './project-store.mjs';
 
@@ -70,7 +71,7 @@ export function createRetainedArtifacts({projectsDirectory, previewsDirectory, e
     // Only show jobs that can actually be opened through that manager.
     await exports.get(projectId, id);
     const format = job.options?.format;
-    if (!['png','gif','mp4'].includes(format)) throw new Error('Invalid export format');
+    if (!Object.hasOwn(EXPORT_MIME_TYPES, format)) throw new Error('Invalid export format');
     const result = {kind, id, projectId, projectName: saved.name, revision: saved.revision,
       createdAt: typeof job.createdAt === 'string' ? job.createdAt : null, sizeBytes: await bytesIn(directory), state: job.state, format};
     if (job.state === 'completed' && job.result && typeof job.result.filename === 'string') {

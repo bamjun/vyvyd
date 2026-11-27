@@ -16,7 +16,7 @@ export type ProjectHistoryPreview = {projectId: string; revision: number; previe
 export type RetainedArtifact = {
   kind: 'export' | 'preview'; id: string; projectId: string; projectName: string | null;
   revision: number; createdAt: string | null; sizeBytes: number; state: string;
-  format?: 'png' | 'gif' | 'mp4'; filename?: string; previewUrl?: string; downloadUrl?: string;
+  format?: 'png' | 'gif' | 'mp4' | 'webm'; filename?: string; previewUrl?: string; downloadUrl?: string;
   composition?: {width: number; height: number};
 };
 export type ProjectRuntimeStatus = {
@@ -51,6 +51,9 @@ export const studioFileUrl = (path: string) => {
 
 async function request<T>(path: string, init: RequestInit = {}, timeoutMs = 15000, scoped = true): Promise<T> {
   const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (init.signal?.aborted) abort();
+  else init.signal?.addEventListener('abort', abort, {once: true});
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await studioFetch(path, {...init, signal: controller.signal}, scoped);
@@ -62,6 +65,7 @@ async function request<T>(path: string, init: RequestInit = {}, timeoutMs = 1500
     throw new StudioApiError('로컬 서비스에 연결할 수 없습니다. 서비스 실행 상태와 이 사이트의 로컬 네트워크 접근 권한을 확인한 뒤 다시 연결하세요.', 'CONNECTION_FAILED', 0);
   } finally {
     clearTimeout(timer);
+    init.signal?.removeEventListener('abort', abort);
   }
 }
 
@@ -69,6 +73,9 @@ const json = (body: unknown): RequestInit => ({headers: {'Content-Type': 'applic
 
 export const STUDIO_ASSET_ACCEPT = 'image/png,image/jpeg,image/webp,image/gif,video/webm,.webm';
 export const STUDIO_ASSET_MAX_BYTES = 20 * 1024 * 1024;
+export type StudioChromaKeySettings = {color: string; similarity: number; blend: number};
+export const isStudioChromaSource = (file: File) => file.type === 'video/mp4'
+  || ((!file.type || file.type === 'application/octet-stream') && /\.mp4$/i.test(file.name));
 const studioAssetTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'video/webm']);
 export const studioAssetMimeType = (file: File) => {
   if (studioAssetTypes.has(file.type)) return file.type;
@@ -101,5 +108,16 @@ export const studioApi = {
       headers: {'Content-Type': mimeType || 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name), 'X-Expected-Revision': String(project.revision)},
     }, mimeType === 'video/webm' ? 180000 : 15000);
   },
+  chromaKey: (project: ProjectDocument, file: File, settings: StudioChromaKeySettings, signal?: AbortSignal) =>
+    request<{project: ProjectDocument; assetId: string}>(`/projects/${encodeURIComponent(project.id)}/chroma-key`, {
+      method: 'POST', body: file, signal, headers: {
+        'Content-Type': 'video/mp4',
+        'X-File-Name': encodeURIComponent(file.name),
+        'X-Expected-Revision': String(project.revision),
+        'X-Key-Color': settings.color,
+        'X-Key-Similarity': String(settings.similarity),
+        'X-Key-Blend': String(settings.blend),
+      },
+    }, 180000),
   assetUrl: (projectId: string, assetId: string) => studioFileUrl(`/projects/${encodeURIComponent(projectId)}/assets/${encodeURIComponent(assetId)}`),
 };

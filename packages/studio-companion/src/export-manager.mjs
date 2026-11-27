@@ -4,7 +4,7 @@ import {lstat, mkdir, open, readFile, readdir, rename, rm, writeFile} from 'node
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {validateProjectDocument} from '../../studio-runtime/src/project-model.mjs';
-import {exportFilename, MAX_ACTIVE_EXPORTS, validateExportOptions} from '../../studio-runtime/src/export-model.mjs';
+import {EXPORT_MIME_TYPES, exportFilename, MAX_ACTIVE_EXPORTS, validateExportOptions} from '../../studio-runtime/src/export-model.mjs';
 import {StudioStoreError} from './project-store.mjs';
 import {runExportWorker} from './export-worker.mjs';
 
@@ -67,7 +67,7 @@ export function createExportManager({store, runtime,
   const directoryFor = (id) => path.join(root, idFor(id, '출력'));
   const safeFile = async (id, filename) => {
     const directory = await safeDirectory(directoryFor(id));
-    if (!/^(?:job\.json|project\.json|result\.(?:png|gif|mp4)|[0-9a-f-]{36}\.[a-z0-9]{1,12})$/i.test(filename)) {
+    if (!/^(?:job\.json|project\.json|result\.(?:png|gif|mp4|webm)|[0-9a-f-]{36}\.[a-z0-9]{1,12})$/i.test(filename)) {
       throw error('UNSAFE_STORAGE_PATH', '출력 파일 경로가 올바르지 않습니다.', 500);
     }
     const target = path.join(directory, filename);
@@ -118,7 +118,7 @@ export function createExportManager({store, runtime,
         raw.options = validateExportOptions(raw.options, project.composition);
         if (raw.state === 'completed' && (!raw.result || !/^[a-f0-9]{64}$/.test(raw.resultHash)
           || raw.result.filename !== exportFilename(project.name, project.revision, raw.options)
-          || raw.result.mimeType !== {png: 'image/png', gif: 'image/gif', mp4: 'video/mp4'}[raw.options.format]
+          || raw.result.mimeType !== EXPORT_MIME_TYPES[raw.options.format]
           || !Number.isSafeInteger(raw.result.size) || raw.result.size < 1 || raw.result.size > MAX_RESULT_BYTES
           || raw.result.width !== raw.options.width || raw.result.height !== raw.options.height)) continue;
         if (!Array.isArray(raw.assetHashes) || raw.assetHashes.length !== project.assets.length
@@ -197,7 +197,7 @@ export function createExportManager({store, runtime,
         if (record.state !== 'rendering' || stopped) return;
         await update(record, {state: 'completed', progress: 1, message: '출력 완료', resultHash,
           result: {filename: exportFilename(project.name, project.revision, options),
-            mimeType: {png: 'image/png', gif: 'image/gif', mp4: 'video/mp4'}[options.format], size: file.info.size,
+            mimeType: EXPORT_MIME_TYPES[options.format], size: file.info.size,
             width: options.width, height: options.height,
             ...(options.format === 'png' ? {} : {fps: options.format === 'gif' ? options.gifFps : project.composition.fps,
               durationInSeconds: project.composition.durationInFrames / project.composition.fps})}});

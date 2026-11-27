@@ -57,7 +57,8 @@ function mount(initial) {
     if (name.endsWith('/layer-transform.mjs')) return layerTransform;
     if (name.endsWith('/write-confirmation.mjs')) return confirmation;
     if (name === './studioEditorSettings') return settings;
-    if (name === './studioApi') return {studioApi:api,StudioApiError:ApiError};
+    if (name === './studioApi') return {studioApi:api,StudioApiError:ApiError, STUDIO_ASSET_MAX_BYTES: 20 * 1024 * 1024,
+      isStudioChromaSource: (file) => file.type === 'video/mp4'};
     if (name === './studioBundleApi') return {studioBundleApi:{}};
     if (name === './studioWorkspaceKeys.mjs') return workspaceKeys;
     throw new Error(`Unexpected dependency: ${name}`);
@@ -73,11 +74,12 @@ function mount(initial) {
 
 const first = makeProject('첫 포스터','d5376239-b6e0-461f-944d-33747b8d5d38');
 const second = makeProject('두 번째','59517e04-3cba-4371-ba8b-9497623a3cd3');
+const transparentClip = {id: '01a0e519-0fc9-4b51-92c2-cfc495a503ee', name: 'cat.webm', mimeType: 'video/webm',
+  size: 1024, relativePath: 'assets/01a0e519-0fc9-4b51-92c2-cfc495a503ee.webm', createdAt: first.createdAt,
+  video: {width: 80, height: 100, fps: 24, durationInSeconds: 1}};
 
 test('undo and removal explicitly clear an unsaved video layer from the current preview', async () => {
-  const asset = {id: '01a0e519-0fc9-4b51-92c2-cfc495a503ee', name: 'cat.webm', mimeType: 'video/webm',
-    size: 1024, relativePath: 'assets/01a0e519-0fc9-4b51-92c2-cfc495a503ee.webm', createdAt: first.createdAt,
-    video: {width: 80, height: 100, fps: 24, durationInSeconds: 1}};
+  const asset = transparentClip;
   const host = mount([{...first, assets: [asset]}]);
   try {
     host.api.status = async () => ({revision: first.revision, compile: {
@@ -108,6 +110,59 @@ test('undo and removal explicitly clear an unsaved video layer from the current 
     assert.deepEqual(host.value.previewEdits.videoLayers, {});
     assert.deepEqual(host.value.layerDraft, {});
     assert.equal(host.value.dirty, false);
+  } finally {host.close();}
+});
+
+test('chroma key keeps the returned WebM and adds a recoverable draft layer before the new preview is ready', async () => {
+  const host = mount([first]);
+  try {
+    host.api.status = async (id) => {
+      const {revision} = host.docs.get(id);
+      return {revision, compile: {state: 'ready', revision, previewUrl: `http://127.0.0.1:4180/previews/${revision}/player.html`}, mcp: {}};
+    };
+    const mp4 = new File(['mp4'], 'cat.mp4', {type: 'video/mp4'});
+    const settings = {color: '#0000ff', similarity: 0.15, blend: 0.08};
+    let complete;
+    host.api.chromaKey = (base, file, controls) => new Promise((resolve) => {
+      assert.equal(base.revision, 1);
+      assert.equal(file, mp4);
+      assert.equal(controls, settings);
+      complete = () => {
+        const project = {...base, revision: 2, assets: [transparentClip]};
+        host.docs.set(base.id, project);
+        resolve({project, assetId: transparentClip.id});
+      };
+    });
+    await host.settle();
+    await host.value.openProject(first.id);
+    host.render();
+    host.value.setFields({...host.value.fields, name: '유지할 초안'});
+    host.render();
+    const converting = host.value.applyChromaKey(mp4, settings);
+    host.render();
+    assert.equal(host.value.chromaKeyRunning, true);
+    assert.equal(await host.value.applyChromaKey(mp4, settings), false);
+    complete();
+    assert.equal(await converting, true);
+    host.render();
+    const id = host.value.selectedLayer;
+    assert.equal(host.value.chromaKeyRunning, false);
+    assert.equal(host.value.project.revision, 2);
+    assert.equal(host.value.asset.id, transparentClip.id);
+    assert.equal(host.value.fields.name, '유지할 초안');
+    assert.equal(host.value.registry.find((layer) => layer.id === id)?.type, 'video');
+    assert.equal(host.value.previewEdits.videoLayers, undefined);
+    const draftKey = workspaceKeys.studioWorkspaceKeys('test-workspace').draftKey(first.id);
+    const stored = projectDraft.parseStoredStudioDraft(JSON.parse(host.sessionStorage.getItem(draftKey)));
+    assert.deepEqual(stored.snapshot.videoLayers, {[id]: {assetId: transparentClip.id}});
+    await host.value.connect();
+    host.render();
+    assert.deepEqual(host.value.previewEdits.videoLayers, stored.snapshot.videoLayers);
+    host.value.undo();
+    host.render();
+    assert.deepEqual(host.value.previewEdits.videoLayers, {});
+    assert.equal(host.value.asset.id, transparentClip.id);
+    assert.equal(host.value.fields.name, '유지할 초안');
   } finally {host.close();}
 });
 

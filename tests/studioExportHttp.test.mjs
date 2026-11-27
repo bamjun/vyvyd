@@ -21,7 +21,7 @@ const transparentWebm = Buffer.from([
 ].join(''), 'base64');
 const requestOptions = (body, origin = 'http://127.0.0.1:5173') => ({method: 'POST',
   headers: {'Content-Type': 'application/json', Origin: origin}, body: JSON.stringify(body)});
-async function fixture(t) {
+async function fixture(t, {chromaKeyConverter} = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'vyvyd-export-http-'));
   const snapshots = new Map();
   const runtime = {
@@ -33,7 +33,11 @@ async function fixture(t) {
     }, async getExportSnapshot(id) {return snapshots.get(id);}, async handle() {return false;},
   };
   const server = createStudioServer({dataDir: path.join(root, 'projects'), exportDataDir: path.join(root, 'exports'),
-    previewRuntime: runtime, exportRenderer: (args) => ({promise: writeFile(args.output, png).then(() => ({size: png.length})), cancel() {}})});
+    previewRuntime: runtime, chromaKeyConverter,
+    exportRenderer: (args) => {
+      const bytes = args.options.format === 'webm' ? transparentWebm : png;
+      return {promise: writeFile(args.output, bytes).then(() => ({size: bytes.length})), cancel() {}};
+    }});
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
     await server.studio.exports.shutdown(); await server.studio.controller.settled();
@@ -83,6 +87,24 @@ test('export endpoints enforce origin, project identity, revision and allowed ou
   assert.equal((await fetch(`${path}/${job.id}/file`, {headers: {Origin: 'null'}})).status, 403);
   assert.equal((await fetch(`${path}/${job.id}/file`, requestOptions({}))).status, 405);
   assert.equal((await fetch(`${path}/${job.id}/retry`, requestOptions({requestId: randomUUID()}))).status, 409);
+});
+
+test('transparent WebM output uses video MIME and an exact downloadable WebM', async (t) => {
+  const {origin, server, project} = await fixture(t);
+  const path = `${origin}/projects/${project.id}/exports`;
+  const response = await fetch(path, requestOptions({expectedRevision: 1, requestId: randomUUID(), options: {format: 'webm'}}));
+  assert.equal(response.status, 202);
+  const job = await response.json();
+  assert.equal(job.options.transparent, true);
+  await server.studio.exports.settled();
+  const [saved] = await (await fetch(path)).json();
+  assert.equal(saved.state, 'completed');
+  assert.equal(saved.result.mimeType, 'video/webm');
+  assert.match(saved.result.filename, /\.webm$/);
+  const download = await fetch(saved.result.downloadUrl);
+  assert.equal(download.headers.get('Content-Type'), 'video/webm');
+  assert.match(download.headers.get('Content-Disposition'), /poster\.webm/);
+  assert.deepEqual(Buffer.from(await download.arrayBuffer()), transparentWebm);
 });
 
 test('project bundle HTTP restore creates a new isolated project with the same source and assets', async (t) => {
@@ -195,4 +217,62 @@ test('MCP video upload retries reuse the stored asset and reads return video met
   const read = await call('studio_read_asset', {projectId: project.id, assetId: asset.id});
   assert.equal(read.status, 200);
   assert.deepEqual(await read.json(), {metadata: asset});
+});
+
+test('chroma-key HTTP validates settings and only commits verified alpha video output', async (t) => {
+  const source = Buffer.from('source bytes passed to the converter');
+  const attempts = [];
+  const {origin, project} = await fixture(t, {chromaKeyConverter: async (request) => {
+    attempts.push(request);
+    return attempts.length === 1 ? png : transparentWebm;
+  }});
+  const projectUrl = `${origin}/projects/${project.id}`;
+  const endpoint = `${projectUrl}/chroma-key`;
+  const convert = (headers = {}) => fetch(endpoint, {method: 'POST', headers: {
+    Origin: 'http://127.0.0.1:5173', 'Content-Type': 'video/mp4', 'X-File-Name': encodeURIComponent('캐릭터.MP4'),
+    'X-Expected-Revision': String(project.revision), 'X-Key-Color': '#00FF00', 'X-Key-Similarity': '0.2', 'X-Key-Blend': '0.1',
+    ...headers,
+  }, body: source});
+
+  const preflight = await fetch(endpoint, {method: 'OPTIONS', headers: {Origin: 'http://127.0.0.1:5173'}});
+  assert.match(preflight.headers.get('Access-Control-Allow-Headers'), /X-Key-Color, X-Key-Similarity, X-Key-Blend/);
+  assert.equal((await convert({'X-Key-Blend': '1.1'})).status, 400);
+  assert.equal((await convert({'X-Expected-Revision': '2'})).status, 409);
+  assert.equal((await convert({'Content-Type': 'video/webm'})).status, 415);
+  assert.equal(attempts.length, 0);
+  assert.equal((await convert()).status, 415);
+  assert.equal((await (await fetch(projectUrl)).json()).revision, project.revision);
+
+  const response = await convert();
+  assert.equal(response.status, 201, await response.clone().text());
+  const {project: saved, assetId} = await response.json();
+  assert.equal(saved.revision, project.revision + 1);
+  assert.equal(saved.assets.length, 1);
+  assert.equal(saved.assets[0].id, assetId);
+  assert.equal(saved.assets[0].name, '캐릭터.webm');
+  assert.equal(saved.assets[0].mimeType, 'video/webm');
+  assert.deepEqual(attempts[1].bytes, source);
+  assert.deepEqual(attempts[1].settings, {color: '#00ff00', similarity: 0.2, blend: 0.1});
+});
+
+test('disconnecting a chroma-key request cancels conversion and leaves the project unchanged', {timeout: 5000}, async (t) => {
+  const started = Promise.withResolvers();
+  const stopped = Promise.withResolvers();
+  const {origin, project} = await fixture(t, {chromaKeyConverter: ({signal}) => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => {stopped.resolve(); reject(signal.reason);}, {once: true});
+    started.resolve();
+  })});
+  const url = `${origin}/projects/${project.id}`;
+  const cancellation = new AbortController();
+  const request = fetch(`${url}/chroma-key`, {method: 'POST', headers: {
+    Origin: 'http://127.0.0.1:5173', 'Content-Type': 'video/mp4', 'X-File-Name': 'clip.mp4', 'X-Expected-Revision': '1',
+  }, body: Buffer.from('MP4 upload'), signal: cancellation.signal});
+  t.after(() => cancellation.abort());
+  await started.promise;
+  cancellation.abort();
+  await assert.rejects(request, {name: 'AbortError'});
+  await stopped.promise;
+  const currentProject = await (await fetch(url)).json();
+  assert.equal(currentProject.revision, project.revision);
+  assert.deepEqual(currentProject.assets, []);
 });

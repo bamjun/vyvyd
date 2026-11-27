@@ -45,6 +45,27 @@ test('optional deletion uses a new scoped endpoint and explicitly transmits both
   }
 });
 
+test('MP4 chroma key sends the original file and key parameters in a revision-scoped upload', async () => {
+  let call;
+  const api = client(async (url, init) => {call = {url, init}; return response({assetId: 'converted'}, 'first');});
+  api.setStudioStorageScope({storageId: 'first', workspaceKey: 'a'});
+  const file = new File(['mp4'], '블루 스크린.mp4', {type: 'video/mp4'});
+  const result = await api.studioApi.chromaKey({id: 'poster', revision: 4}, file, {color: '#0000ff', similarity: 0.15, blend: 0.08});
+  assert.equal(result.assetId, 'converted');
+  assert.equal(new URL(call.url).pathname, '/projects/poster/chroma-key');
+  assert.equal(call.init.method, 'POST');
+  assert.equal(call.init.body, file);
+  assert.deepEqual(Object.fromEntries(call.init.headers), {
+    'content-type': 'video/mp4',
+    'x-expected-revision': '4',
+    'x-file-name': encodeURIComponent(file.name),
+    'x-key-blend': '0.08',
+    'x-key-color': '#0000ff',
+    'x-key-similarity': '0.15',
+    'x-studio-storage-id': 'first',
+  });
+});
+
 test('a project response that finishes after changing folders is rejected', async () => {
   let finish;
   const api = client(() => new Promise(resolve => {finish = resolve;}));

@@ -3,6 +3,7 @@ import {ArrowLeft, CheckCircle2, Copy, FolderOpen, Loader2, Palette, Plus, Refre
 import {BlankPoster} from '../../../packages/studio-runtime/src/BlankPoster';
 import type {ProjectSummary} from './studioApi';
 import StudioAssetPanel from './StudioAssetPanel';
+import StudioChromaKeyPanel from './StudioChromaKeyPanel';
 import StudioSourcePreview from './StudioSourcePreview';
 import StudioLayersPanel from './StudioLayersPanel';
 import StudioHistoryPanel from './StudioHistoryPanel';
@@ -50,7 +51,7 @@ function StudioEditor({isActive, workspace}: {isActive: boolean; workspace: Stud
     aiRequest, setAiRequest, copyStatus, setCopyStatus, layerDraft, selectedLayer, layerGeometry, editMode,
     setEditMode, layerNotice, draftNotice, dirty, registry, previewComposition, previewEdits, inspectorDisabled,
     editingDisabled, asset, requestText, pendingWrite, recovery, versionHistory, selectedVersion, playerRef,
-    assetInput, connect, openProject, reopenProject, createProject, deleteProject, startCreating, save, addAssets, addVideoLayer, removeVideoLayer, videoLayerLimitReached, compile,
+    assetInput, connect, openProject, reopenProject, createProject, deleteProject, startCreating, save, addAssets, addVideoLayer, removeVideoLayer, videoLayerLimitReached, applyChromaKey, chromaKeyRunning, compile,
     copyRequest, selectLayer, changeLayer, measureLayers, updateSourceFrame, reportPreviewError, reorderLayer, alignLayer,
     adoptRemote, undo, redo, canUndo, canRedo, beginInteraction, endInteraction, registerCancel, keyboardShortcut,
     refreshHistory, selectVersion, restoreVersion, restoreRecovery, hasDraft, hasDeletionDraft, importProject,
@@ -62,6 +63,7 @@ function StudioEditor({isActive, workspace}: {isActive: boolean; workspace: Stud
   const lastMcpTool = runtimeStatus?.mcp.lastToolAt ? Date.parse(runtimeStatus.mcp.lastToolAt) : NaN;
   const mcpRecent = connected && Number.isFinite(lastMcpSeen) && Date.now() - lastMcpSeen >= 0 && Date.now() - lastMcpSeen < 90000;
   const compileLabels = {idle: '소스 컴파일 대기', compiling: '소스 컴파일 중…', ready: '소스 미리보기 준비됨', failed: '소스 컴파일 실패'};
+  const assetUploadDisabled = busy || !connected || Boolean(remoteProject) || Boolean(pendingWrite);
   const videoSourceDisabled = editingDisabled || Boolean(pendingWrite);
   const addLayerHint = videoLayerLimitReached ? '프로젝트에 추가할 수 있는 영상 레이어 수에 도달했습니다.'
     : runtimeStatus?.compile.state === 'failed' && editingDisabled ? '소스 미리보기를 다시 컴파일한 뒤 영상 레이어를 추가하세요.'
@@ -116,9 +118,12 @@ function StudioEditor({isActive, workspace}: {isActive: boolean; workspace: Stud
           </div>
         </div>
         <StudioAssetPanel projectId={project.id} assets={project.assets} asset={asset} input={assetInput}
-          uploadDisabled={busy || !connected || Boolean(remoteProject) || Boolean(pendingWrite)}
+          uploadDisabled={assetUploadDisabled}
           addLayerDisabled={videoSourceDisabled || videoLayerLimitReached} addLayerHint={addLayerHint}
-          onUpload={(files) => void addAssets(files)} onSelect={setSelectedAsset} onAddLayer={addVideoLayer} />
+          onUpload={(files) => void addAssets(files)} onSelect={setSelectedAsset} onAddLayer={addVideoLayer}>
+          <StudioChromaKeyPanel key={project.id} disabled={assetUploadDisabled} running={chromaKeyRunning} progress={status}
+            isActive={isActive} limitReached={videoLayerLimitReached} onApply={applyChromaKey} />
+        </StudioAssetPanel>
         <div className="rounded-xl border border-purple-400/20 bg-purple-500/5 p-4" aria-label="AI에게 작업 요청"><h4 className="text-sm font-semibold text-purple-100">AI에게 작업 요청</h4><p className="mt-2 text-xs leading-relaxed text-gray-400">원하는 작업을 적고 요청 문구를 복사해 MCP를 연결한 Codex 또는 Claude 대화에 붙여넣으세요. AI가 저장한 소스 수정은 이 미리보기에 자동 반영됩니다.</p><label className="mt-3 block text-xs text-gray-400">원하는 작업<textarea aria-label="AI에 요청할 작업" value={aiRequest} onChange={(event) => {setAiRequest(event.target.value); setCopyStatus('');}} placeholder="예: 추가한 이미지를 사용하고 제목에 자연스러운 등장 애니메이션을 넣어 주세요." className={`${inputClass} min-h-24`} /></label><button type="button" className={`${primaryClass} mt-3`} onClick={() => void copyRequest()}><Copy size={14} />프로젝트 요청 문구 복사</button>{copyStatus && <p role="status" className="mt-2 text-xs text-purple-200">{copyStatus}</p>}<details className="mt-3 text-xs text-gray-400"><summary className="cursor-pointer">복사 내용 보기</summary><textarea readOnly aria-label="AI 요청 복사 내용" value={requestText} onFocus={(event) => event.target.select()} className={`${inputClass} min-h-48 font-mono text-xs`} /></details></div>
         <StudioExportPanel project={project} frame={frame} dirty={dirty} connected={connected} onUseVideo={(result) => mediaTransfer.transfer('video', [result])} />
         <StudioBundleDownload project={project} connected={connected} dirty={dirty} />

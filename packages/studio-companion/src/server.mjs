@@ -5,6 +5,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createProjectStore, DEFAULT_DATA_DIR, MAX_ASSET_BYTES, StudioStoreError} from './project-store.mjs';
 import {sendAssetBytes} from './asset-response.mjs';
+import {convertChromaKey, validateChromaKeySettings} from './chroma-key.mjs';
 import {createStudioController} from './studio-controller.mjs';
 import {parseTool} from './codex-tools.mjs';
 import {createWorkerPreviewRuntime} from './worker-preview-runtime.mjs';
@@ -18,6 +19,26 @@ const JSON_BODY_LIMIT = 8 * 1024 * 1024;
 const ASSET_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'video/webm']);
 const error = (code, message, statusCode = 400) => new StudioStoreError(code, message, statusCode);
 const contentType = (request) => String(request.headers['content-type'] ?? '').split(';', 1)[0].trim().toLowerCase();
+
+function assetUploadHeaders(request) {
+  let name;
+  try {name = decodeURIComponent(String(request.headers['x-file-name'] ?? ''));} catch {throw error('INVALID_FILE_NAME', '파일 이름을 읽을 수 없습니다.');}
+  const revision = request.headers['x-expected-revision'];
+  if (typeof revision !== 'string' || !/^[1-9]\d*$/.test(revision) || !Number.isSafeInteger(Number(revision))) {
+    throw error('INVALID_REVISION', '현재 수정 번호가 필요합니다.');
+  }
+  return {name, expectedRevision: Number(revision)};
+}
+
+const keyNumber = (value) => value === undefined ? undefined : typeof value === 'string' && value.trim() ? Number(value) : NaN;
+
+function chromaKeyFilename(name) {
+  if (!name.trim() || name.length > 255 || /[/\\\u0000-\u001f\u007f]/.test(name) || name === '.' || name === '..') {
+    throw error('INVALID_FILE_NAME', '경로가 없는 255자 이하의 파일 이름이 필요합니다.');
+  }
+  const stem = name.replace(/\.mp4$/i, '').trim() || 'chroma-key';
+  return `${stem.slice(0, 250).toWellFormed()}.webm`;
+}
 
 const readBody = (request, limit) => new Promise((resolve, reject) => {
   if (Number(request.headers['content-length'] ?? 0) > limit) {
@@ -72,7 +93,8 @@ const bundleBytes = (bundle) => {
   return bytes;
 };
 
-export function createStudioServer({dataDir = DEFAULT_DATA_DIR, allowedOrigins = [], previewRuntime, exportRenderer, exportDataDir, storageSettings} = {}) {
+export function createStudioServer({dataDir = DEFAULT_DATA_DIR, allowedOrigins = [], previewRuntime, exportRenderer, exportDataDir, storageSettings,
+  chromaKeyConverter = convertChromaKey} = {}) {
   const origins = new Set([...DEFAULT_ORIGINS, ...allowedOrigins].map((origin) => {
     const parsed = new URL(origin);
     if (!['http:', 'https:'].includes(parsed.protocol) || parsed.origin === 'null') throw new TypeError('Allowed origins must be HTTP or HTTPS origins');
@@ -108,6 +130,7 @@ export function createStudioServer({dataDir = DEFAULT_DATA_DIR, allowedOrigins =
   let switching = false;
   let deleting = false;
   let storageChanged = false;
+  let convertingChromaKey = false;
 
   const server = createServer(async (request, response) => {
     let leased = false;
@@ -162,7 +185,7 @@ export function createStudioServer({dataDir = DEFAULT_DATA_DIR, allowedOrigins =
       }
       if (request.method === 'OPTIONS') {
         response.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, DELETE, OPTIONS');
-        response.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range, X-File-Name, X-Expected-Revision, X-Studio-Storage-Id');
+        response.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range, X-File-Name, X-Expected-Revision, X-Studio-Storage-Id, X-Key-Color, X-Key-Similarity, X-Key-Blend');
         response.setHeader('Access-Control-Max-Age', '600');
         if (request.headers['access-control-request-private-network'] === 'true') response.setHeader('Access-Control-Allow-Private-Network', 'true');
         response.writeHead(204);
@@ -326,7 +349,7 @@ export function createStudioServer({dataDir = DEFAULT_DATA_DIR, allowedOrigins =
         else if (action === 'file' && ['GET', 'HEAD'].includes(request.method)) {
           const result = await exports.readResult(projectId, jobId);
           response.writeHead(200, {'Content-Type': result.mimeType, 'Content-Length': result.size,
-            'Content-Disposition': `attachment; filename="poster.${result.mimeType === 'video/mp4' ? 'mp4' : result.mimeType === 'image/gif' ? 'gif' : 'png'}"; filename*=UTF-8''${encodeURIComponent(result.filename)}`});
+            'Content-Disposition': `attachment; filename="poster${path.extname(result.filename)}"; filename*=UTF-8''${encodeURIComponent(result.filename)}`});
           if (request.method === 'HEAD') response.end();
           else await pipeline(createReadStream(result.path), response);
         } else throw error('METHOD_NOT_ALLOWED', '지원하지 않는 출력 요청 방식입니다.', 405);
@@ -413,17 +436,43 @@ export function createStudioServer({dataDir = DEFAULT_DATA_DIR, allowedOrigins =
         json(response, 202, await controller.compile(compileRoute[1], input.expectedRevision));
         return;
       }
+      const chromaKeyRoute = /^\/projects\/([^/]+)\/chroma-key$/.exec(pathname);
+      if (chromaKeyRoute) {
+        if (request.method !== 'POST') throw error('METHOD_NOT_ALLOWED', 'MP4 배경 제거는 POST를 사용합니다.', 405);
+        if (contentType(request) !== 'video/mp4') throw error('INVALID_CHROMA_KEY_INPUT', 'MP4 영상을 추가해 주세요.', 415);
+        const {name, expectedRevision} = assetUploadHeaders(request);
+        const filename = chromaKeyFilename(name);
+        const settings = validateChromaKeySettings({color: request.headers['x-key-color'],
+          similarity: keyNumber(request.headers['x-key-similarity']), blend: keyNumber(request.headers['x-key-blend'])});
+        if (convertingChromaKey) throw error('CHROMA_KEY_BUSY', '다른 영상의 배경을 제거하고 있습니다. 잠시 후 다시 시도해 주세요.', 429);
+        convertingChromaKey = true;
+        const cancel = new AbortController();
+        const stop = () => cancel.abort();
+        response.once('close', stop);
+        try {
+          const project = await store.readProject(chromaKeyRoute[1]);
+          if (project.revision !== expectedRevision) throw error('REVISION_CONFLICT', '프로젝트가 변경되었습니다. 최신 상태를 다시 열어 주세요.', 409);
+          cancel.signal.throwIfAborted();
+          const bytes = await readBody(request, MAX_ASSET_BYTES);
+          const converted = await chromaKeyConverter({bytes, settings, signal: cancel.signal});
+          cancel.signal.throwIfAborted();
+          const saved = await store.uploadAsset(project.id, {expectedRevision, name: filename, mimeType: 'video/webm', bytes: converted});
+          json(response, 201, {project: saved, assetId: saved.assets.at(-1).id});
+          void controller.refresh(saved.id, saved.revision).catch(() => undefined);
+        } finally {
+          response.removeListener('close', stop);
+          convertingChromaKey = false;
+        }
+        return;
+      }
       const uploadRoute = /^\/projects\/([^/]+)\/assets$/.exec(pathname);
       if (uploadRoute) {
         if (request.method !== 'POST') throw error('METHOD_NOT_ALLOWED', '지원하지 않는 요청 방식입니다.', 405);
         const mimeType = contentType(request);
         if (!ASSET_TYPES.has(mimeType)) throw error('UNSUPPORTED_IMAGE_TYPE', 'PNG, JPEG, WebP, GIF 또는 VP9 알파 WebM 파일을 추가할 수 있습니다.', 415);
-        let name;
-        try {name = decodeURIComponent(String(request.headers['x-file-name'] ?? ''));} catch {throw error('INVALID_FILE_NAME', '파일 이름을 읽을 수 없습니다.');}
-        const header = request.headers['x-expected-revision'];
-        if (typeof header !== 'string' || !/^[1-9]\d*$/.test(header)) throw error('INVALID_REVISION', '현재 수정 번호가 필요합니다.');
+        const {name, expectedRevision} = assetUploadHeaders(request);
         const bytes = await readBody(request, MAX_ASSET_BYTES);
-        const saved = await store.uploadAsset(uploadRoute[1], {expectedRevision: Number(header), name, mimeType, bytes});
+        const saved = await store.uploadAsset(uploadRoute[1], {expectedRevision, name, mimeType, bytes});
         json(response, 201, saved);
         void controller.refresh(saved.id, saved.revision).catch(() => undefined);
         return;
