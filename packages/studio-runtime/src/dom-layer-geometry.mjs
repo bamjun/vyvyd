@@ -129,11 +129,12 @@ export function measureDomLayers(stage, composition, registry, edits, parentToke
   const layers = [];
   for (const [id, element] of candidates) {
     if (!element || !element.getClientRects().length) continue;
+    const ownStyle = getComputedStyle(element);
+    if (ownStyle.visibility === 'hidden' || ownStyle.visibility === 'collapse') continue;
     const bounds = element.getBoundingClientRect();
     if (![bounds.left, bounds.top, bounds.width, bounds.height].every(Number.isFinite)
       || bounds.width <= 0 || bounds.height <= 0) continue;
     let parentBasis = {a: 1, b: 0, c: 0, d: 1};
-    const ownStyle = getComputedStyle(element);
     const ownTransform = readLayerTransform(ownStyle);
     let movable = ownTransform.supported
       && (!ownStyle.zoom || ['normal', '1', '100%'].includes(String(ownStyle.zoom)));

@@ -1,9 +1,9 @@
-import type {ProjectDocument, StudioVideoLayers} from './project-model.mjs';
+import type {ProjectDocument, StudioLayerMotionMap, StudioVideoLayers} from './project-model.mjs';
 
 export type StudioDraftFields = {
   name: string; width: string; height: string; fps: string; seconds: string; backgroundColor: string;
 };
-export type StudioDraftSnapshot = {fields: StudioDraftFields; layers: Record<string, unknown>; videoLayers?: StudioVideoLayers};
+export type StudioDraftSnapshot = {fields: StudioDraftFields; layers: Record<string, unknown>; videoLayers?: StudioVideoLayers; layerMotion?: StudioLayerMotionMap};
 export type StudioPendingOperation = {
   kind: 'save'; requestId: string; expectedRevision: number; project: ProjectDocument; submitted: StudioDraftSnapshot;
 } | {

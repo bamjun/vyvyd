@@ -1,11 +1,14 @@
 import {Player} from '@remotion/player';
 import {ArrowLeft, CheckCircle2, Copy, FolderOpen, Loader2, Palette, Plus, RefreshCw, Save, Trash2, Undo2, Redo2} from 'lucide-react';
 import {BlankPoster} from '../../../packages/studio-runtime/src/BlankPoster';
-import type {ProjectSummary} from './studioApi';
+import {getEffectiveLayerValues} from '../../../packages/studio-runtime/src/layer-editor.mjs';
+import {STUDIO_MOTION_PROPERTIES} from '../../../packages/studio-runtime/src/layer-motion.mjs';
+import type {ProjectSummary, StudioTemplateId} from './studioApi';
 import StudioAssetPanel from './StudioAssetPanel';
 import StudioChromaKeyPanel from './StudioChromaKeyPanel';
 import StudioSourcePreview from './StudioSourcePreview';
 import StudioLayersPanel from './StudioLayersPanel';
+import StudioTimelinePanel from './StudioTimelinePanel';
 import StudioHistoryPanel from './StudioHistoryPanel';
 import StudioDeleteDialog from './StudioDeleteDialog';
 import StudioRetainedFilesPanel from './StudioRetainedFilesPanel';
@@ -16,6 +19,7 @@ import {useMediaTransfer} from '@/hooks/useMediaTransfer';
 import StudioExportPanel from './StudioExportPanel';
 import StudioBundleDownload from './StudioBundleDownload';
 import StudioSetupGuide from './StudioSetupGuide';
+import StudioTemplates from './StudioTemplates';
 import StudioWorkspace, {type StudioWorkspaceState} from './StudioWorkspace';
 
 const inputClass = 'mt-1 w-full rounded-lg border border-white/10 bg-[#121318] px-3 py-2 text-sm text-white focus:border-purple-400 focus:outline-none';
@@ -42,17 +46,18 @@ export default function StudioPanel({isActive}: {isActive: boolean}) {
 function StudioEditor({isActive, workspace}: {isActive: boolean; workspace: StudioWorkspaceState}) {
   const bundleInput = useRef<HTMLInputElement>(null);
   const [deleteTarget, setDeleteTarget] = useState<ProjectSummary | null>(null);
+  const [templateId, setTemplateId] = useState<StudioTemplateId | null>(null);
   const [retainedBusy, setRetainedBusy] = useState(false);
   useEffect(() => {if (!isActive) setDeleteTarget(null);}, [isActive]);
   const {controller: mediaTransfer} = useMediaTransfer();
   const {
     projects, project, fields, setFields, newFields, setNewFields, creating, setCreating, connected, busy,
     status, error, setSelectedAsset, frame, runtimeStatus, remoteProject, sourcePreview,
-    aiRequest, setAiRequest, copyStatus, setCopyStatus, layerDraft, selectedLayer, layerGeometry, editMode,
+    aiRequest, setAiRequest, copyStatus, setCopyStatus, layerDraft, layerMotion, selectedLayer, layerGeometry, editMode,
     setEditMode, layerNotice, draftNotice, dirty, registry, previewComposition, previewEdits, inspectorDisabled,
     editingDisabled, asset, requestText, pendingWrite, recovery, versionHistory, selectedVersion, playerRef,
     assetInput, connect, openProject, reopenProject, createProject, deleteProject, startCreating, save, addAssets, addVideoLayer, removeVideoLayer, videoLayerLimitReached, applyChromaKey, chromaKeyRunning, compile,
-    copyRequest, selectLayer, changeLayer, measureLayers, updateSourceFrame, reportPreviewError, reorderLayer, alignLayer,
+    copyRequest, selectLayer, changeLayer, changeLayerMotion, measureLayers, updateSourceFrame, reportPreviewError, reorderLayer, alignLayer,
     adoptRemote, undo, redo, canUndo, canRedo, beginInteraction, endInteraction, registerCancel, keyboardShortcut,
     refreshHistory, selectVersion, restoreVersion, restoreRecovery, hasDraft, hasDeletionDraft, importProject,
   } = useStudioEditor(isActive, workspace.storage?.workspaceKey, workspace.beforeConnect, workspace.storage?.baseDirectory);
@@ -65,6 +70,11 @@ function StudioEditor({isActive, workspace}: {isActive: boolean; workspace: Stud
   const compileLabels = {idle: '소스 컴파일 대기', compiling: '소스 컴파일 중…', ready: '소스 미리보기 준비됨', failed: '소스 컴파일 실패'};
   const assetUploadDisabled = busy || !connected || Boolean(remoteProject) || Boolean(pendingWrite);
   const videoSourceDisabled = editingDisabled || Boolean(pendingWrite);
+  const selectedDefinition = registry.find((layer) => layer.id === selectedLayer);
+  const selectedLocked = Boolean(selectedDefinition && (getEffectiveLayerValues(selectedDefinition, layerDraft).locked
+    || layerGeometry.find((layer) => layer.id === selectedLayer)?.locked));
+  const selectedTracks = selectedLayer ? layerMotion?.[selectedLayer]?.tracks : undefined;
+  const selectedAnimatedProperties = STUDIO_MOTION_PROPERTIES.filter((property) => Boolean(selectedTracks?.[property]?.length));
   const addLayerHint = videoLayerLimitReached ? '프로젝트에 추가할 수 있는 영상 레이어 수에 도달했습니다.'
     : runtimeStatus?.compile.state === 'failed' && editingDisabled ? '소스 미리보기를 다시 컴파일한 뒤 영상 레이어를 추가하세요.'
       : editingDisabled && !busy && !remoteProject ? '이 프로젝트의 미리보기가 준비되면 영상 레이어로 추가할 수 있습니다.' : undefined;
@@ -72,7 +82,7 @@ function StudioEditor({isActive, workspace}: {isActive: boolean; workspace: Stud
   return <section onKeyDownCapture={deleteTarget ? undefined : keyboardShortcut} aria-label="포스터 메이커" className="relative space-y-5">
     {deleteTarget && <StudioDeleteDialog project={deleteTarget} hasDraft={hasDeletionDraft(deleteTarget.id)} onCancel={() => setDeleteTarget(null)} onConfirm={(deleteAssociatedFiles) => {const target = deleteTarget; setDeleteTarget(null); void deleteProject(target, deleteAssociatedFiles);}} />}
     <div className="flex flex-wrap items-start justify-between gap-3">
-      <div><p className="flex items-center gap-2 text-xs text-purple-300"><Palette size={15} /> 포스터 · 홍보지</p><h2 className="mt-2 text-2xl font-semibold text-white">포스터 메이커</h2><p className="mt-2 text-sm text-gray-400">빈 캔버스에서 시작하고, 이미지와 투명 영상으로 포스터를 만드세요.</p></div>
+      <div><p className="flex items-center gap-2 text-xs text-purple-300"><Palette size={15} /> 포스터 · 홍보지</p><h2 className="mt-2 text-2xl font-semibold text-white">포스터 메이커</h2><p className="mt-2 text-sm text-gray-400">빈 캔버스나 템플릿에서 시작하고, 이미지와 투명 영상으로 포스터를 만드세요.</p></div>
       <button className={buttonClass} disabled={busy} onClick={() => void connect(!project)}><RefreshCw size={14} className={busy ? 'animate-spin' : ''} />{connected ? '연결 확인' : '다시 연결'}</button>
     </div>
     <div className="flex flex-wrap items-center gap-3 text-xs text-gray-400" role="status"><span className={`inline-flex items-center gap-2 ${connected ? 'text-green-300' : 'text-amber-200'}`}><span className={`h-2 w-2 rounded-full ${connected ? 'bg-green-400' : 'bg-amber-400'}`} />{connected ? '로컬 서비스 연결됨' : '로컬 서비스 연결 필요'}</span><span>{busy ? '처리 중…' : status}</span></div>
@@ -85,13 +95,18 @@ function StudioEditor({isActive, workspace}: {isActive: boolean; workspace: Stud
     <div className="grid gap-5 lg:grid-cols-[220px_minmax(0,1fr)]">
       <aside className="space-y-4 rounded-xl border border-white/10 bg-black/15 p-4" aria-label="저장된 프로젝트">
         <div className="flex items-center gap-2 text-sm font-semibold text-white"><FolderOpen size={16} />내 프로젝트</div>
-        <button className={`${primaryClass} w-full`} disabled={!connected || busy} onClick={startCreating}><Plus size={15} />새 프로젝트</button>
+        <button className={`${primaryClass} w-full`} disabled={!connected || busy} onClick={() => {setTemplateId(null); startCreating();}}><Plus size={15} />새 프로젝트</button>
         <button className={`${buttonClass} w-full`} disabled={!connected || busy} onClick={() => bundleInput.current?.click()}><FolderOpen size={15} />프로젝트 파일 가져오기</button>
         <input ref={bundleInput} type="file" accept=".vyvyd.json,.json,application/json" aria-label="가져올 프로젝트 파일" className="sr-only" onChange={(event) => {const file = event.target.files?.[0]; event.target.value = ''; if (file) void importProject(file);}} />
         {projects.length === 0 && <p className="text-xs leading-relaxed text-gray-500">아직 프로젝트가 없습니다. 새 프로젝트로 시작하세요.</p>}
         <div className="max-h-96 space-y-2 overflow-auto">{projects.map((entry) => <div key={entry.id} className={`flex items-center rounded-lg border ${project?.id === entry.id && !creating ? 'border-purple-400/40 bg-purple-500/10' : 'border-white/5 hover:bg-white/5'}`}><button className="min-w-0 flex-1 p-3 text-left disabled:opacity-40" disabled={busy} aria-label={`프로젝트 열기: ${entry.name}`} onClick={() => void openProject(entry.id)}><span className="block truncate text-sm text-gray-200">{entry.name}</span><span className="mt-1 block text-[11px] text-gray-500">{entry.composition.width} × {entry.composition.height} · 파일 {entry.assetCount}개{(project?.id === entry.id ? dirty : hasDraft(entry.id)) && <span className="ml-2 text-amber-200">초안 있음</span>}</span></button><button type="button" className="mr-1 rounded-lg p-2 text-gray-500 hover:bg-red-500/10 hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-40" disabled={!connected || busy} aria-label={`프로젝트 삭제: ${entry.name}`} title="프로젝트 삭제" onClick={() => setDeleteTarget(entry)}><Trash2 size={15} /></button></div>)}</div>
       </aside>
-      {creating ? <div className="rounded-xl border border-white/10 p-5"><div className="mb-4 flex items-center justify-between"><h3 className="font-semibold text-white">빈 프로젝트 만들기</h3><button className={buttonClass} disabled={busy} onClick={() => setCreating(false)}><ArrowLeft size={14} />돌아가기</button></div><SettingsFields fields={newFields} onChange={setNewFields} disabled={busy} creating /><p className="mt-3 text-xs text-gray-500">디자인이 없는 빈 캔버스로 시작합니다. 길이는 FPS에 맞는 프레임 수로 저장됩니다.</p><button className={`${primaryClass} mt-5`} disabled={busy || !connected} onClick={() => void createProject()}>{busy ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />}프로젝트 만들기</button></div>
+      {creating ? <div className="rounded-xl border border-white/10 p-5">
+        <div className="mb-4 flex items-center justify-between"><h3 className="font-semibold text-white">새 프로젝트 만들기</h3><button className={buttonClass} disabled={busy} onClick={() => setCreating(false)}><ArrowLeft size={14} />돌아가기</button></div>
+        <StudioTemplates selected={templateId} disabled={busy} onSelect={setTemplateId} />
+        <SettingsFields fields={newFields} onChange={setNewFields} disabled={busy} creating />
+        <button className={`${primaryClass} mt-5`} disabled={busy || !connected} onClick={() => void createProject(templateId ?? undefined)}>{busy ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />}프로젝트 만들기</button>
+      </div>
       : project && previewComposition ? <div className="min-w-0 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3"><div><h3 className="text-lg font-semibold text-white">{project.name}</h3><p className="mt-1 text-xs text-gray-500">{dirty ? `미저장 변경 있음 · 기준 버전 ${project.revision}` : `저장됨 · 버전 ${project.revision}`}</p><p className="mt-1 select-all break-all font-mono text-[11px] text-gray-500">프로젝트 ID: {project.id}</p></div><div className="flex gap-2"><button className={buttonClass} disabled={busy || !connected} onClick={() => void reopenProject()}><FolderOpen size={14} />저장본 다시 열기</button><button className={primaryClass} disabled={busy || !connected || !dirty || Boolean(remoteProject) || Boolean(pendingWrite)} onClick={() => void save()}><Save size={14} />저장</button></div></div>
         {pendingWrite && <div role={busy ? "status" : "alert"} className="rounded-xl border border-amber-400/25 p-4 text-sm text-amber-200"><p>{busy ? pendingWrite.kind === "restore" ? "선택한 버전의 소스를 검증하고 복원하고 있습니다…" : "현재 편집을 저장하고 있습니다…" : "저장 결과를 아직 확인하지 못했습니다. 현재 입력과 요청을 보관했습니다."}</p><p className="mt-1 text-xs text-gray-400">다시 연결하면 저장 여부를 확인합니다. 같은 요청을 재시도해도 저장 버전은 중복으로 추가되지 않습니다.</p><button className={`${buttonClass} mt-3`} disabled={busy || !connected} onClick={() => void save(true)}>같은 요청 다시 시도</button></div>}
@@ -113,10 +128,15 @@ function StudioEditor({isActive, workspace}: {isActive: boolean; workspace: Stud
             <StudioLayersPanel key={`${project.id}-${project.revision}`} registry={registry} edits={layerDraft} assets={project.assets}
               selectedId={selectedLayer} onSelect={selectLayer} onChange={changeLayer} disabled={inspectorDisabled}
               measured={editingDisabled ? [] : layerGeometry} onReorder={reorderLayer} composition={previewComposition} onAlign={alignLayer}
-              onRemoveVideoLayer={removeVideoLayer} videoSourceDisabled={videoSourceDisabled} />
+              onRemoveVideoLayer={removeVideoLayer} videoSourceDisabled={videoSourceDisabled} animatedProperties={selectedAnimatedProperties} />
             <aside className="rounded-xl border border-white/10 bg-black/15 p-4" aria-label="프로젝트 설정"><details><summary className="cursor-pointer text-sm font-semibold text-white">프로젝트 설정</summary><div className="mt-4"><SettingsFields fields={fields} onChange={setFields} disabled={inspectorDisabled} /><p className="mt-3 text-xs leading-relaxed text-gray-500">설정·레이어 변경은 저장으로 반영합니다. 파일은 추가 즉시 보관됩니다.</p></div></details></aside>
           </div>
         </div>
+        <StudioTimelinePanel key={project.id} registry={registry} edits={layerDraft} layerMotion={layerMotion} frame={frame}
+          durationInFrames={previewComposition.durationInFrames} fps={previewComposition.fps}
+          selectedLayerId={selectedLayer} selectedLocked={selectedLocked} disabled={editingDisabled || Boolean(pendingWrite)}
+          onSelect={selectLayer} onSeek={(nextFrame) => {setEditMode(true); updateSourceFrame(nextFrame, true);}}
+          onChange={changeLayerMotion} onBeginInteraction={beginInteraction} onEndInteraction={endInteraction} />
         <StudioAssetPanel projectId={project.id} assets={project.assets} asset={asset} input={assetInput}
           uploadDisabled={assetUploadDisabled}
           addLayerDisabled={videoSourceDisabled || videoLayerLimitReached} addLayerHint={addLayerHint}

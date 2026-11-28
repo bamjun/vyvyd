@@ -1,3 +1,5 @@
+import {validateLayerMotion} from './layer-motion.mjs';
+
 export const PROJECT_SCHEMA_VERSION = 1;
 export const MAX_SOURCE_FILES = 20;
 export const MAX_SOURCE_BYTES = 1024 * 1024;
@@ -198,7 +200,7 @@ const jsonValue = (value, label, ancestors = new Set(), depth = 0) => {
 };
 
 const edits = (value, assets) => {
-  const input = object(value, 'edits', ['backgroundColor', 'layers', 'videoLayers']);
+  const input = object(value, 'edits', ['backgroundColor', 'layers', 'videoLayers', 'layerMotion']);
   if (typeof input.backgroundColor !== 'string' || !/^#[0-9a-f]{6}$/i.test(input.backgroundColor)) {
     throw new TypeError('edits.backgroundColor must be a six-digit hex color.');
   }
@@ -209,10 +211,12 @@ const edits = (value, assets) => {
     }
   }
   const videoLayers = input.videoLayers === undefined ? {} : validateVideoLayers(input.videoLayers, assets);
+  const layerMotion = input.layerMotion === undefined ? {} : validateLayerMotion(input.layerMotion);
   return {
     backgroundColor: input.backgroundColor.toLowerCase(),
     layers: jsonValue(layers, 'edits.layers'),
     ...(Object.keys(videoLayers).length ? {videoLayers} : {}),
+    ...(Object.keys(layerMotion).length ? {layerMotion} : {}),
   };
 };
 

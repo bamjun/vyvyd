@@ -200,6 +200,24 @@ test('VP9 alpha WebM upload verifies the stream, serves seek ranges, and round-t
   assert.deepEqual(restored.bytes, transparentWebm);
 });
 
+test('template media slots accept transparent video directly and preserve their own timing', async (t) => {
+  const {origin, server} = await fixture(t);
+  const response = await fetch(`${origin}/projects`, requestOptions({name: '영상 템플릿', composition, templateId: 'clan-motion'}));
+  assert.equal(response.status, 201);
+  const created = await response.json();
+  const project = await server.studio.store.uploadAsset(created.id, {expectedRevision: created.revision,
+    name: 'transparent.webm', mimeType: 'video/webm', bytes: transparentWebm});
+  const [{id: assetId}] = project.assets;
+  const edits = {...project.edits, layers: {background: {assetId}, character: {assetId}},
+    layerMotion: {character: {startFrame: 2, endFrame: 8}}};
+  const savedResponse = await fetch(`${origin}/projects/${project.id}`, {
+    ...requestOptions({expectedRevision: project.revision, project: {...project, edits}}), method: 'PUT',
+  });
+  assert.equal(savedResponse.status, 200, await savedResponse.clone().text());
+  const saved = await savedResponse.json();
+  assert.deepEqual(saved.edits, edits);
+});
+
 test('MCP video upload retries reuse the stored asset and reads return video metadata', async (t) => {
   const {origin, project} = await fixture(t);
   const call = (tool, args) => fetch(`${origin}/codex/tools/${tool}`, {method: 'POST',

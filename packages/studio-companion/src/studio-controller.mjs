@@ -242,7 +242,24 @@ export function createStudioController({store, runtime, origin = () => 'http://1
         for (const filename of args.deleteFiles ?? []) delete files[filename];
         let candidate = {...project, source: {...project.source, files}};
         if (args.backgroundColor !== undefined) candidate = {...candidate, edits: {...candidate.edits, backgroundColor: args.backgroundColor}};
-        if (args.layerEdits !== undefined) candidate = {...candidate, edits: {...candidate.edits, layers: applyLayerEdits(candidate, args.layerEdits)}};
+        if (args.layerEdits !== undefined) {
+          const layers = applyLayerEdits(candidate, args.layerEdits);
+          let layerMotion = candidate.edits.layerMotion;
+          if (layerMotion) {
+            const registered = new Map(readLayerRegistry(candidate).map((layer) => [layer.id, layer]));
+            layerMotion = {...layerMotion};
+            for (const [id, motion] of Object.entries(layerMotion)) {
+              const patch = args.layerEdits[id];
+              const definition = registered.get(id);
+              if (!definition && patch === null) delete layerMotion[id];
+              if (!definition || !patch || !motion.tracks) continue;
+              const tracks = Object.fromEntries(Object.entries(motion.tracks).filter(([property]) =>
+                definition.editable.includes(property) || patch[property] !== null));
+              layerMotion[id] = {...motion, tracks};
+            }
+          }
+          candidate = {...candidate, edits: {...candidate.edits, layers, layerMotion}};
+        }
         return compileAndCommit(project, candidate, receipt);
       });
       if (name === 'studio_update_edits') return mutate(name, args, async (project, receipt) => {

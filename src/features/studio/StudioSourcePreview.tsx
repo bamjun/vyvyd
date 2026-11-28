@@ -62,7 +62,12 @@ export default function StudioSourcePreview({projectId, revision, previewUrl, co
     backgroundColor: edits.backgroundColor,
     layers: edits.layers,
     ...(edits.videoLayers ? {videoLayers: edits.videoLayers} : {}),
-  }), [composition, edits.backgroundColor, edits.layers, edits.videoLayers]);
+    ...(edits.layerMotion ? {layerMotion: edits.layerMotion} : {}),
+  }), [composition, edits.backgroundColor, edits.layers, edits.videoLayers, edits.layerMotion]);
+  const canvasRegistry = useMemo(() => registry.map((layer) => {
+    const tracks = edits.layerMotion?.[layer.id]?.tracks;
+    return tracks ? {...layer, editable: layer.editable.filter((property) => !Object.prototype.hasOwnProperty.call(tracks, property))} : layer;
+  }), [registry, edits.layerMotion]);
   const syncToken = useMemo(() => crypto.randomUUID(), [inputProps, editMode, isActive]);
   const expectedToken = useRef(syncToken);
   expectedToken.current = syncToken;
@@ -152,7 +157,7 @@ export default function StudioSourcePreview({projectId, revision, previewUrl, co
     <div className="relative overflow-hidden" style={{aspectRatio: `${composition.width}/${composition.height}`}}>
       {safeUrl && <iframe ref={iframe} src={safeUrl} title="Remotion 프로젝트 미리보기" data-testid="studio-source-preview" className="absolute inset-0 h-full w-full border-0" sandbox="allow-scripts" referrerPolicy="origin" onLoad={() => send('sync')} allow="autoplay; fullscreen" />}
       {!ready && !failure && <p className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[#0a0b10]/80 p-4 text-center text-xs text-gray-400">소스 미리보기를 연결하고 있습니다…</p>}
-      {ready && editMode && !failure && <StudioLayerOverlay key={`${projectId}-${revision}`} registry={registry} edits={edits.layers} geometry={geometry} geometryReady={geometryStamp?.token === syncToken && geometryStamp.frame === frame} composition={composition} selectedId={selectedLayerId} disabled={editingDisabled || !isActive} onSelect={onSelectLayer} onChange={onChangeLayer} onBeginInteraction={onBeginInteraction} onEndInteraction={onEndInteraction} onRegisterCancelInteraction={onRegisterCancelInteraction} />}
+      {ready && editMode && !failure && <StudioLayerOverlay key={`${projectId}-${revision}`} registry={canvasRegistry} edits={edits.layers} geometry={geometry} geometryReady={geometryStamp?.token === syncToken && geometryStamp.frame === frame} composition={composition} selectedId={selectedLayerId} disabled={editingDisabled || !isActive} onSelect={onSelectLayer} onChange={onChangeLayer} onBeginInteraction={onBeginInteraction} onEndInteraction={onEndInteraction} onRegisterCancelInteraction={onRegisterCancelInteraction} />}
     </div>
     {failure && <p role="alert" className="mt-2 whitespace-pre-wrap text-xs text-amber-200">{failure}</p>}
     {editMode && geometry.some((layer) => layer.id === selectedLayerId) && <div className="mt-2 space-y-1 text-[11px] text-gray-500">

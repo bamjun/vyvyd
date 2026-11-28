@@ -9,6 +9,7 @@ let storageScope: Pick<StudioStorage, 'storageId' | 'workspaceKey'> | null = nul
 export const setStudioStorageScope = (storage: StudioStorage | null) => {storageScope = storage;};
 export const getStudioWorkspaceKey = () => storageScope?.workspaceKey;
 export type ProjectSummary = Pick<ProjectDocument, 'id' | 'name' | 'revision' | 'updatedAt'> & {composition: ProjectComposition; assetCount: number};
+export type StudioTemplateId = 'clan-motion';
 export type ProjectVersion = Pick<ProjectDocument, 'revision' | 'name' | 'updatedAt' | 'composition'> & {assetCount: number};
 export type ProjectHistory = {projectId: string; currentRevision: number; versions: ProjectVersion[]};
 export type ProjectRestoreResult = {project: ProjectDocument; appliedRevision: number; replayed: boolean; compile: ProjectRuntimeStatus['compile']};
@@ -90,7 +91,9 @@ export const studioApi = {
   list: () => request<ProjectSummary[]>('/projects'),
   retainedArtifacts: () => request<{items: RetainedArtifact[]}>('/retained-artifacts', {}, 180000),
   deleteRetainedArtifact: (item: Pick<RetainedArtifact, 'kind' | 'id' | 'projectId'>) => request<{deleted: boolean}>(`/retained-artifacts/${item.kind}/${encodeURIComponent(item.id)}`, {method: 'DELETE', ...json({projectId: item.projectId})}, 180000),
-  create: (settings: ProjectSettings) => request<ProjectDocument>('/projects', {method: 'POST', ...json(settings)}),
+  create: (settings: ProjectSettings, templateId?: StudioTemplateId) => request<ProjectDocument>('/projects', {
+    method: 'POST', ...json(templateId ? {...settings, templateId} : settings),
+  }),
   deleteProject: (id: string, expectedRevision: number, deleteAssociatedFiles: boolean) => request<{projectId: string; deleted: true; cleanupPending?: boolean}>(`/projects/${encodeURIComponent(id)}/delete`, {method: 'POST', ...json({expectedRevision, deleteAssociatedFiles})}, 180000),
   open: (id: string) => request<ProjectDocument>(`/projects/${encodeURIComponent(id)}`),
   status: (id: string) => request<ProjectRuntimeStatus>(`/projects/${encodeURIComponent(id)}/status`),

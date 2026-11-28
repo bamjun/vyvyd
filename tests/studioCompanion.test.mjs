@@ -62,6 +62,43 @@ test('HTTP create, upload, save and actual server restart restore document and i
   assert.deepEqual(summaries, [{id: saved.id, name: saved.name, revision: saved.revision, updatedAt: saved.updatedAt, composition: saved.composition, assetCount: 2}]);
 });
 
+test('native template creation saves two independently replaceable image layers and a portable design', async (t) => {
+  const {url} = await fixture(t);
+  const settings = {name: '클랜 모집', composition};
+  const unknown = await jsonRequest(`${url}/projects`, 'POST', {...settings, templateId: 'unknown-template'});
+  assert.equal(unknown.status, 400);
+  assert.deepEqual(await (await fetch(`${url}/projects`)).json(), []);
+
+  const response = await jsonRequest(`${url}/projects`, 'POST', {...settings, templateId: 'clan-motion'});
+  assert.equal(response.status, 201, await response.clone().text());
+  const created = await response.json();
+  assert.equal(created.revision, 1);
+  const designLayers = JSON.parse(created.source.files['src/layers.json']);
+  const mediaLayers = designLayers.filter(({type}) => type === 'media');
+  assert.deepEqual(mediaLayers.map(({id}) => id), ['background', 'character']);
+  assert.ok(mediaLayers.every(({editable}) => editable.includes('assetId')));
+
+  const background = await (await upload(url, created, '배경.png')).json();
+  const complete = await (await upload(url, background, '캐릭터.png')).json();
+  const updated = {...complete, edits: {...complete.edits, layers: {
+    background: {assetId: complete.assets[0].id}, character: {assetId: complete.assets[1].id},
+  }}};
+  const savedResponse = await jsonRequest(`${url}/projects/${created.id}`, 'PUT', {expectedRevision: complete.revision, project: updated});
+  assert.equal(savedResponse.status, 200, await savedResponse.clone().text());
+  const saved = await savedResponse.json();
+  assert.deepEqual(saved.source, created.source);
+  assert.deepEqual(saved.edits.layers, updated.edits.layers);
+
+  const bundle = await (await jsonRequest(`${url}/projects/${saved.id}/bundle`, 'POST', {expectedRevision: saved.revision})).json();
+  const importedResponse = await jsonRequest(`${url}/projects/import`, 'POST', bundle);
+  assert.equal(importedResponse.status, 201);
+  const imported = await importedResponse.json();
+  assert.notEqual(imported.id, saved.id);
+  assert.deepEqual(imported.source, saved.source);
+  assert.deepEqual(imported.assets, saved.assets);
+  assert.deepEqual(imported.edits.layers, saved.edits.layers);
+});
+
 test('exact allowed Origin and custom upload headers work; foreign and no-Origin browser writes fail', async (t) => {
   const {url} = await fixture(t, ['https://studio.example.test']);
   for (const allowed of [origin, 'http://localhost:5173', 'https://vyvyd.pages.dev', 'https://studio.example.test']) {

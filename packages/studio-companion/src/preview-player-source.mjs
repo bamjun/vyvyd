@@ -6,6 +6,7 @@ import {Player} from '@remotion/player';
 import {getBrowserComposition} from '@remotion/browser-bundler/runtime';
 import {Internals, useCurrentFrame} from 'remotion';
 import {readVideoLayerDefinitions} from './studio-video-layer.mjs';
+import {validateLayerMotion} from './studio-layer-motion.mjs';
 import './src/Root';
 
 ${createDomLayerGeometrySource()}
@@ -99,9 +100,9 @@ function Preview({composition, frame, token, editing, syncToken}) {
   useLayoutEffect(() => {
     committedSyncToken = syncToken;
     const previous = geometryContext;
-    const videoInputs = composition.props.__vyvydVideoInputs ?? composition.props;
-    const videoMetadata = readVideoLayerDefinitions(snapshot.inputProps.assets, composition, videoInputs.videoLayers);
-    const layerEdits = {...composition.props.layers, ...Object.fromEntries(videoMetadata.map(({id}) => [id, videoInputs.layers?.[id]]))};
+    const inputs = composition.props.__vyvydStudioInputs ?? composition.props;
+    const videoMetadata = readVideoLayerDefinitions(snapshot.inputProps.assets, composition, inputs.videoLayers);
+    const layerEdits = {...composition.props.layers, ...Object.fromEntries(videoMetadata.map(({id}) => [id, inputs.layers?.[id]]))};
     geometryContext = {token, syncToken, composition, layerMetadata: [...sourceLayerMetadata, ...videoMetadata],
       layerEdits, getStage: () => canvasRef.current, getFrame: () => visualFrameRef.current,
       observeNodes: previous?.token === token && previous.composition === composition ? previous.observeNodes : undefined};
@@ -222,10 +223,19 @@ const onMessage = (event) => {
   const input = packet.inputProps;
   if (!input || typeof input !== 'object' || Array.isArray(input)) return;
   // Asset URLs always point at immutable files copied for this exact snapshot.
+  let layerMotion = desiredProps.layerMotion;
+  if (input.layerMotion !== undefined) {
+    try {
+      const videos = readVideoLayerDefinitions(snapshot.inputProps.assets, input.composition ?? desiredProps.composition,
+        input.videoLayers ?? desiredProps.videoLayers);
+      layerMotion = validateLayerMotion(input.layerMotion, [...sourceLayerMetadata, ...videos]);
+    } catch (error) {reportError(error); return;}
+  }
   const nextProps = {...desiredProps, composition: input.composition ?? desiredProps.composition,
     backgroundColor: input.backgroundColor ?? desiredProps.backgroundColor,
     layers: input.layers ?? desiredProps.layers,
-    ...(input.videoLayers ? {videoLayers: input.videoLayers} : {})};
+    ...(input.videoLayers ? {videoLayers: input.videoLayers} : {}),
+    ...(layerMotion ? {layerMotion} : {})};
   if (JSON.stringify(nextProps) !== JSON.stringify(desiredProps)) void resolve(nextProps);
   else if (previousEditMode !== editMode || (desiredSyncToken !== committedSyncToken && !resolving)) renderResolved();
   else measureCommittedGeometry();

@@ -379,7 +379,7 @@ test('resize and rotation handles support keyboard editing with individual undo 
   host.unmount();
 });
 
-const mountPreview = () => {
+const mountPreview = (overrides = {}) => {
   const slots = [];
   const effects = [];
   const listeners = new Set();
@@ -430,7 +430,7 @@ const mountPreview = () => {
   const props = {projectId: 'project', revision: 4, previewUrl: 'http://127.0.0.1:4180/previews/test/player.html',
     composition: {width: 1000, height: 800}, edits: {backgroundColor: '#000000', layers: {}}, frame: 0,
     isActive: true, registry: [definition()], selectedLayerId: 'title', editMode: true, editingDisabled: false,
-    onFrame() {}, onError: (message) => errors.push(message), onMeasured: (layers) => measurements.push(layers), onSelectLayer() {}, onChangeLayer() {}};
+    onFrame() {}, onError: (message) => errors.push(message), onMeasured: (layers) => measurements.push(layers), onSelectLayer() {}, onChangeLayer() {}, ...overrides};
   const render = () => {
     cursor = 0; tree = api.default(props);
     effects.splice(0).forEach(({index, effect, cleanup}) => {cleanup?.(); slots[index].cleanup = effect();});
@@ -488,5 +488,16 @@ test('bad transform metadata is dropped while safe measured movement remains ava
     assert.equal(safe.movable, true);
     assert.deepEqual(plain(safe.parentBasis), identity);
   }
+  preview.unmount();
+});
+
+test('source preview forwards timeline edits and suppresses handles for tracked channels', () => {
+  const layerMotion = {title: {tracks: {x: [{frame: 0, value: 100}, {frame: 12, value: 150}]}}};
+  const preview = mountPreview({edits: {backgroundColor: '#000000', layers: {}, layerMotion}});
+  preview.send();
+  assert.deepEqual(plain(preview.posted.at(-1).inputProps.layerMotion), layerMotion);
+  const editable = preview.overlay().props.registry[0].editable;
+  assert.equal(editable.includes('x'), false);
+  assert.equal(editable.includes('y'), true);
   preview.unmount();
 });

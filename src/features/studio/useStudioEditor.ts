@@ -4,12 +4,13 @@ import {MAX_VIDEO_LAYERS, type ProjectDocument} from '../../../packages/studio-r
 import {beginEditHistory, cancelEditHistory, createEditHistory, endEditHistory, recordEditHistory, redoEditHistory, undoEditHistory, type EditHistory} from '../../../packages/studio-runtime/src/edit-history.mjs';
 import {parseStoredStudioDraft, rebaseStudioDraft, studioDraftForProject, type StudioDraftSnapshot} from '../../../packages/studio-runtime/src/project-draft.mjs';
 import {getLayerReorderPatch, readStudioLayerRegistry, type LayerGeometry} from '../../../packages/studio-runtime/src/layer-editor.mjs';
+import {validateLayerMotion, type StudioLayerMotion, type StudioLayerMotionMap} from '../../../packages/studio-runtime/src/layer-motion.mjs';
 import {getLayerAlignmentPatch, type LayerAlignment} from '../../../packages/studio-runtime/src/layer-transform.mjs';
 import {confirmStudioWrite} from '../../../packages/studio-runtime/src/write-confirmation.mjs';
 import {initialFields, settingsFor, type Fields} from './studioEditorSettings';
 import {
   STUDIO_ASSET_MAX_BYTES, isStudioChromaSource, studioAssetMimeType, studioApi, StudioApiError,
-  type ProjectHistory, type ProjectRuntimeStatus, type ProjectSummary, type StudioChromaKeySettings,
+  type ProjectHistory, type ProjectRuntimeStatus, type ProjectSummary, type StudioChromaKeySettings, type StudioTemplateId,
 } from './studioApi';
 import {studioBundleApi} from './studioBundleApi';
 import {studioWorkspaceKeys} from './studioWorkspaceKeys.mjs';
@@ -23,6 +24,7 @@ const ordered = (value: unknown): unknown => Array.isArray(value) ? value.map(or
 const same = (a: unknown, b: unknown) => JSON.stringify(ordered(a)) === JSON.stringify(ordered(b));
 const messageFor = (cause: unknown) => cause instanceof Error ? cause.message : '요청을 처리하지 못했습니다.';
 const noVideoLayers = {};
+const noLayerMotion: StudioLayerMotionMap = {};
 const storedDraft = (key: string) => {try {return parseStoredStudioDraft(JSON.parse(read(key, true) ?? 'null'));} catch {return null;}};
 const storedDeletion = (key: string): {id: string; name: string} | null => {try {const value = JSON.parse(read(key, true) ?? 'null'); return value && typeof value.id === 'string' && /^[0-9a-f-]{36}$/i.test(value.id) && typeof value.name === 'string' && value.name.length <= 80 ? {id: value.id, name: value.name} : null;} catch {return null;}};
 const loadFrames = (frameKey: string): Record<string, number> => {try {const value: unknown = JSON.parse(read(frameKey) ?? '{}'); if (!value || typeof value !== 'object' || Array.isArray(value)) return {}; return Object.fromEntries(Object.entries(value).filter(([id, frame]) => /^[0-9a-f-]{36}$/i.test(id) && Number.isSafeInteger(frame) && Number(frame) >= 0).map(([id, frame]) => [id, Number(frame)]));} catch {return {};}};
@@ -71,7 +73,7 @@ export function useStudioEditor(isActive: boolean, workspaceKey?: string, before
   const playerRef = useRef<PlayerRef>(null), assetInput = useRef<HTMLInputElement>(null);
   projectRef.current = project; editorRef.current = editor; runtimeRef.current = runtimeStatus; previewRef.current = sourcePreview; remoteRef.current = remoteProject;
   selectionRef.current = {selectedLayer, selectedAsset, editMode, aiRequest};
-  const fields = editor.present.fields, layerDraft = editor.present.layers, videoLayers = editor.present.videoLayers;
+  const fields = editor.present.fields, layerDraft = editor.present.layers, videoLayers = editor.present.videoLayers, layerMotion = editor.present.layerMotion;
   const previewComposition = useMemo(() => {
     try {return project ? settingsFor(fields).composition : undefined;} catch {return project?.composition;}
   }, [project, fields]);
@@ -290,6 +292,11 @@ export function useStudioEditor(isActive: boolean, workspaceKey?: string, before
   }, [frameKey, persist]);
   useEffect(() => {if (!isActive) {cancelInteraction(); playerRef.current?.pause(); persist();}}, [isActive, cancelInteraction, persist]);
   const updateSourceFrame = useCallback((nextFrame: number, save = false) => {const id = projectRef.current?.id; if (!id) return; frames.current[id] = nextFrame; setFrame(nextFrame); if (save) try {localStorage.setItem(frameKey, JSON.stringify(frames.current));} catch { /* Position remains in memory. */ }}, [frameKey]);
+  useEffect(() => {
+    if (previewComposition && frame >= previewComposition.durationInFrames) {
+      updateSourceFrame(previewComposition.durationInFrames - 1, true);
+    }
+  }, [frame, previewComposition, updateSourceFrame]);
   const reportPreviewError = useCallback((message: string) => setError(`소스 미리보기 오류: ${message}`), []);
   const selectLayer = useCallback((id: string | null) => {setSelectedLayer(id); if (id) setEditMode(true);}, []);
   const changeLayer = useCallback((id: string, patch: Record<string, unknown | null>) => {
@@ -308,6 +315,18 @@ export function useStudioEditor(isActive: boolean, workspaceKey?: string, before
         : [];
     } catch {return [];}
   }, [project, previewComposition, videoLayers]);
+  const changeLayerMotion = (id: string, motion: StudioLayerMotion) => {
+    if (busyRef.current || remoteRef.current || pendingRef.current || !registry.some((layer) => layer.id === id)) return;
+    try {
+      const {layerMotion: previous, ...snapshot} = editorRef.current.present;
+      const next = {...previous};
+      const validated = validateLayerMotion({[id]: motion}, registry)[id];
+      if (validated) next[id] = validated;
+      else delete next[id];
+      replaceEditor(recordEditHistory(editorRef.current, {...snapshot, ...(Object.keys(next).length ? {layerMotion: next} : {})}));
+      setEditMode(true); setCopyStatus(''); setLayerNotice('');
+    } catch (cause) {setLayerNotice(messageFor(cause));}
+  };
   useEffect(() => {
     if (selectedLayer && !registry.some((layer) => layer.id === selectedLayer)) setSelectedLayer(null);
   }, [registry, selectedLayer]);
@@ -332,13 +351,16 @@ export function useStudioEditor(isActive: boolean, workspaceKey?: string, before
     if (busyRef.current || remoteRef.current || pendingRef.current
       || !Object.prototype.hasOwnProperty.call(editorRef.current.present.videoLayers ?? noVideoLayers, id)) return;
     commitInteraction();
-    const {videoLayers, ...snapshot} = editorRef.current.present;
+    const {videoLayers, layerMotion, ...snapshot} = editorRef.current.present;
     const nextVideoLayers = {...videoLayers};
+    const nextLayerMotion = {...layerMotion};
     const layers = {...snapshot.layers};
     delete nextVideoLayers[id];
+    delete nextLayerMotion[id];
     delete layers[id];
     replaceEditor(recordEditHistory(editorRef.current, {
       ...snapshot, layers, ...(Object.keys(nextVideoLayers).length ? {videoLayers: nextVideoLayers} : {}),
+      ...(Object.keys(nextLayerMotion).length ? {layerMotion: nextLayerMotion} : {}),
     }));
     if (selectedLayer === id) selectLayer(null);
     setLayerNotice('영상 레이어를 제거했습니다. 저장하면 프로젝트에 반영됩니다.');
@@ -347,7 +369,8 @@ export function useStudioEditor(isActive: boolean, workspaceKey?: string, before
   const alignLayer = (alignment: LayerAlignment) => {
     const selected = registry.find((layer) => layer.id === selectedLayer);
     const measured = layerGeometry.find((layer) => layer.id === selectedLayer);
-    if (!selected || !measured || !previewComposition || editingDisabled) return;
+    const tracks = selected ? editorRef.current.present.layerMotion?.[selected.id]?.tracks : undefined;
+    if (!selected || !measured || !previewComposition || editingDisabled || tracks?.x?.length || tracks?.y?.length) return;
     const patch = getLayerAlignmentPatch(selected, editorRef.current.present.layers, measured, previewComposition, alignment);
     if (!patch) return;
     beginInteraction(); changeLayer(selected.id, patch); endInteraction();
@@ -362,7 +385,9 @@ export function useStudioEditor(isActive: boolean, workspaceKey?: string, before
       if (remoteRef.current) {setError('최신 저장본을 다시 읽거나 현재 입력을 최신 버전에 적용한 뒤 저장하세요.'); return;}
       let settings; try {settings = settingsFor(editorRef.current.present.fields);} catch (cause) {setError(messageFor(cause)); return;}
       const snapshot = editorRef.current.present;
-      const edits = {backgroundColor: snapshot.fields.backgroundColor, layers: snapshot.layers, ...(snapshot.videoLayers ? {videoLayers: snapshot.videoLayers} : {})};
+      const edits = {backgroundColor: snapshot.fields.backgroundColor, layers: snapshot.layers,
+        ...(snapshot.videoLayers ? {videoLayers: snapshot.videoLayers} : {}),
+        ...(snapshot.layerMotion ? {layerMotion: snapshot.layerMotion} : {})};
       pending = {kind: 'save', requestId: crypto.randomUUID(), expectedRevision: base.revision, submitted: structuredClone(snapshot), project: {...base, name: settings.name, composition: settings.composition, edits}};
       setPending(pending); persist();
     }
@@ -379,10 +404,16 @@ export function useStudioEditor(isActive: boolean, workspaceKey?: string, before
       markFailure(cause); persist();
     } finally {if (token === operation.current) setBusy(false);}
   };
-  const createProject = async () => {
+  const createProject = async (templateId?: StudioTemplateId) => {
     let settings; try {settings = settingsFor(newFields);} catch (cause) {setError(messageFor(cause)); return;}
     stash(); const token = ++operation.current; setBusy(true); setError('');
-    try {const doc = await studioApi.create(settings); if (token === operation.current) {setPending(null); acceptProject(doc, false, undefined, true); setRecovery(null); setStatus('빈 프로젝트를 만들고 저장했습니다.');}}
+    try {
+      const doc = await studioApi.create(settings, templateId);
+      if (token === operation.current) {
+        setPending(null); acceptProject(doc, false, undefined, true); setRecovery(null);
+        setStatus(templateId ? '템플릿으로 프로젝트를 만들고 저장했습니다.' : '빈 프로젝트를 만들고 저장했습니다.');
+      }
+    }
     catch (cause) {if (token === operation.current) markFailure(cause);} finally {if (token === operation.current) setBusy(false);}
   };
   const importProject = async (file: File) => {
@@ -536,7 +567,12 @@ export function useStudioEditor(isActive: boolean, workspaceKey?: string, before
   const previewVideoLayers = sourcePreview && sourcePreview.revision === project?.revision
     ? videoLayers ?? noVideoLayers
     : undefined;
-  const previewEdits = useMemo(() => ({backgroundColor: fields.backgroundColor, layers: layerDraft, videoLayers: previewVideoLayers}), [fields.backgroundColor, layerDraft, previewVideoLayers]);
+  const previewLayerMotion = sourcePreview && sourcePreview.revision === project?.revision
+    ? layerMotion ?? noLayerMotion
+    : undefined;
+  const previewEdits = useMemo(() => ({
+    backgroundColor: fields.backgroundColor, layers: layerDraft, videoLayers: previewVideoLayers, layerMotion: previewLayerMotion,
+  }), [fields.backgroundColor, layerDraft, previewVideoLayers, previewLayerMotion]);
   const inspectorDisabled = busy || Boolean(remoteProject);
   const editingDisabled = inspectorDisabled || sourcePreview?.projectId !== project?.id || sourcePreview?.revision !== project?.revision;
   const videoLayerLimitReached = Object.keys(videoLayers ?? noVideoLayers).length >= MAX_VIDEO_LAYERS;
@@ -550,9 +586,9 @@ export function useStudioEditor(isActive: boolean, workspaceKey?: string, before
     if (event.key.toLowerCase() === 'z') {event.preventDefault(); if (event.shiftKey) redo(); else undo();}
     else if (event.key.toLowerCase() === 'y') {event.preventDefault(); redo();}
   };
-  return {projects, project, fields, setFields, newFields, setNewFields, creating, setCreating, connected, busy, status, error, setError, selectedAsset, setSelectedAsset, frame, runtimeStatus, remoteProject, sourcePreview, aiRequest, setAiRequest, copyStatus, setCopyStatus, layerDraft, selectedLayer, layerGeometry, editMode, setEditMode, layerNotice, draftNotice, dirty, registry, previewComposition, previewEdits, inspectorDisabled, editingDisabled, asset, requestText, pendingWrite, recovery, versionHistory, selectedVersion,
+  return {projects, project, fields, setFields, newFields, setNewFields, creating, setCreating, connected, busy, status, error, setError, selectedAsset, setSelectedAsset, frame, runtimeStatus, remoteProject, sourcePreview, aiRequest, setAiRequest, copyStatus, setCopyStatus, layerDraft, layerMotion, selectedLayer, layerGeometry, editMode, setEditMode, layerNotice, draftNotice, dirty, registry, previewComposition, previewEdits, inspectorDisabled, editingDisabled, asset, requestText, pendingWrite, recovery, versionHistory, selectedVersion,
     playerRef, assetInput, connect, openProject: activate, reopenProject: () => project && activate(project.id, true), createProject, importProject, deleteProject, startCreating, save, addAssets, addVideoLayer, removeVideoLayer, videoLayerLimitReached, applyChromaKey, chromaKeyRunning, compile, copyRequest, selectLayer, changeLayer, measureLayers, updateSourceFrame, reportPreviewError, reorderLayer, alignLayer, adoptRemote,
-    undo, redo, canUndo: editor.past.length > 0 || editor.transaction !== null, canRedo: editor.future.length > 0, beginInteraction, endInteraction, registerCancel, keyboardShortcut, refreshHistory, selectVersion, restoreVersion, restoreRecovery,
+    undo, redo, canUndo: editor.past.length > 0 || editor.transaction !== null, canRedo: editor.future.length > 0, beginInteraction, endInteraction, registerCancel, keyboardShortcut, refreshHistory, selectVersion, restoreVersion, restoreRecovery, changeLayerMotion,
     hasDraft: (id: string) => {const session = sessions.current.get(id); return Boolean(session && !same(session.history.present, studioDraftForProject(session.base)) || read(draftKey(id), true));},
     hasDeletionDraft: (id: string) => {const session = sessions.current.get(id); return Boolean(projectRef.current?.id === id && (dirty || recovery) || session && !same(session.history.present, studioDraftForProject(session.base)) || read(draftKey(id), true) || read(backupKey(id), true));}};
 }

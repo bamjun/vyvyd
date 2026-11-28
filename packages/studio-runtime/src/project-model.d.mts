@@ -1,3 +1,6 @@
+import type {StudioLayerMotionMap} from './layer-motion.mjs';
+export type {StudioLayerMotionMap} from './layer-motion.mjs';
+
 export type ProjectComposition = {
   id: 'Poster';
   width: number;
@@ -41,7 +44,7 @@ export type ProjectDocument = ProjectSettings & {
   updatedAt: string;
   source: {entryPoint: 'src/Root.tsx'; files: Record<string, string>};
   assets: ProjectAsset[];
-  edits: {backgroundColor: string; layers: Record<string, unknown>; videoLayers?: StudioVideoLayers};
+  edits: {backgroundColor: string; layers: Record<string, unknown>; videoLayers?: StudioVideoLayers; layerMotion?: StudioLayerMotionMap};
 };
 
 export const PROJECT_SCHEMA_VERSION: 1;

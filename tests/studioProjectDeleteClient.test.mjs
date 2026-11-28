@@ -6,6 +6,7 @@ import ts from 'typescript';
 import * as editHistory from '../packages/studio-runtime/src/edit-history.mjs';
 import * as projectDraft from '../packages/studio-runtime/src/project-draft.mjs';
 import * as layerEditor from '../packages/studio-runtime/src/layer-editor.mjs';
+import * as layerMotion from '../packages/studio-runtime/src/layer-motion.mjs';
 import * as layerTransform from '../packages/studio-runtime/src/layer-transform.mjs';
 import * as confirmation from '../packages/studio-runtime/src/write-confirmation.mjs';
 import * as projectModel from '../packages/studio-runtime/src/project-model.mjs';
@@ -54,6 +55,7 @@ function mount(initial) {
     if (name.endsWith('/project-model.mjs')) return projectModel;
     if (name.endsWith('/project-draft.mjs')) return projectDraft;
     if (name.endsWith('/layer-editor.mjs')) return layerEditor;
+    if (name.endsWith('/layer-motion.mjs')) return layerMotion;
     if (name.endsWith('/layer-transform.mjs')) return layerTransform;
     if (name.endsWith('/write-confirmation.mjs')) return confirmation;
     if (name === './studioEditorSettings') return settings;
@@ -110,6 +112,56 @@ test('undo and removal explicitly clear an unsaved video layer from the current 
     assert.deepEqual(host.value.previewEdits.videoLayers, {});
     assert.deepEqual(host.value.layerDraft, {});
     assert.equal(host.value.dirty, false);
+  } finally {host.close();}
+});
+
+test('timeline drafts clamp only the playhead when the canvas shrinks and round-trip with a video layer', async () => {
+  const id = 'studio-video-991898d2-955e-4f29-b696-fa583cafa51c';
+  const host = mount([{...first, assets: [transparentClip], edits: {...first.edits, videoLayers: {[id]: {assetId: transparentClip.id}}}}]);
+  try {
+    host.api.status = async (projectId) => {
+      const {revision} = host.docs.get(projectId);
+      return {revision, compile: {state: 'ready', revision, previewUrl: `http://127.0.0.1:4180/previews/${revision}/player.html`}, mcp: {}};
+    };
+    host.api.save = async (project, revision) => {
+      const saved = projectModel.validateProjectDocument({...project, revision: revision + 1});
+      host.docs.set(saved.id, saved);
+      return saved;
+    };
+    await host.settle();
+    await host.value.openProject(first.id);
+    host.render();
+    const entry = {startFrame: 2, endFrame: 40, tracks: {opacity: [
+      {frame: 2, value: 0.2, easing: 'ease-in-out'}, {frame: 37, value: 1},
+    ]}, effects: {blend: 'screen'}};
+    host.value.changeLayerMotion(id, entry);
+    host.render();
+    assert.deepEqual(host.value.previewEdits.layerMotion, {[id]: entry});
+    host.value.undo();
+    host.render();
+    assert.deepEqual(host.value.previewEdits.layerMotion, {});
+    host.value.redo();
+    host.render();
+    host.value.updateSourceFrame(37);
+    host.render();
+    host.value.setFields({...host.value.fields, seconds: '1'});
+    host.render();
+    host.render();
+    assert.equal(host.value.frame, 23);
+    assert.deepEqual(host.value.previewEdits.layerMotion, {[id]: entry});
+    await host.value.save();
+    host.render();
+    assert.equal(host.value.dirty, false);
+    assert.deepEqual(host.value.project.edits.layerMotion, {[id]: entry});
+    await host.value.reopenProject();
+    host.render();
+    assert.deepEqual(host.value.previewEdits.layerMotion, {[id]: entry});
+    host.value.removeVideoLayer(id);
+    host.render();
+    assert.deepEqual(host.value.previewEdits.layerMotion, {});
+    host.value.undo();
+    host.render();
+    assert.deepEqual(host.value.previewEdits.layerMotion, {[id]: entry});
   } finally {host.close();}
 });
 

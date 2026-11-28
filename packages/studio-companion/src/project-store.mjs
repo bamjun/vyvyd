@@ -4,7 +4,8 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
 import {BufferSource, EncodedPacketSink, Input, WEBM} from 'mediabunny';
-import {createProjectDocument, validateProjectDocument, validateProjectSettings} from '../../studio-runtime/src/project-model.mjs';
+import {validateProjectDocument, validateProjectSettings} from '../../studio-runtime/src/project-model.mjs';
+import {createStudioProjectDocument} from './project-templates.mjs';
 
 export const MAX_ASSET_BYTES = 20 * 1024 * 1024;
 export const MAX_PROJECT_ASSETS = 100;
@@ -405,7 +406,7 @@ export function createProjectStore({dataDir = DEFAULT_DATA_DIR, removeDeletedDir
     },
     async createProject(input) {
       let document;
-      try {document = createProjectDocument(input);} catch (error) {fail('INVALID_PROJECT', error.message);}
+      try {document = createStudioProjectDocument(input);} catch (error) {fail('INVALID_PROJECT', error.message);}
       await projectDirectory(document.id, true);
       try {await persist(document);} catch (error) {
         const directory = await projectDirectory(document.id);

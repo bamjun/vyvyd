@@ -1,5 +1,9 @@
 const editable = ['x', 'y', 'width', 'height', 'rotation', 'scale', 'opacity', 'assetId', 'hidden', 'locked', 'zIndex', 'loop'];
 
+export function isLayerAssetCompatible(type, asset) {
+  return type === 'media' || (type === 'video' ? Boolean(asset.video) : !asset.video);
+}
+
 export function readVideoLayerDefinitions(assets, composition, videoLayers = {}) {
   const byId = new Map(assets.filter((asset) => asset.video).map((asset) => [asset.id, asset]));
   return Object.entries(videoLayers).flatMap(([id, {assetId}], index) => {

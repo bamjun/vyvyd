@@ -13,11 +13,11 @@ import {readLayerRegistry} from './layer-model.mjs';
 import {createBrowserDependencyPolicy, createProjectBoundaryPlugin} from './browser-dependencies.mjs';
 import {BROWSER_NOT_FOUND_MESSAGE, getBrowserExecutable} from './browser-executable.mjs';
 import {sendAssetBytes} from './asset-response.mjs';
-import {videoCompositionSource} from './video-composition-source.mjs';
+import {posterCompositionSource} from './poster-composition-source.mjs';
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../../', import.meta.url)));
-// Older bundles cannot render project-managed video layers.
-export const PREVIEW_PROTOCOL_VERSION = 6;
+// Older bundles cannot render saved or live layer timing and effects.
+export const PREVIEW_PROTOCOL_VERSION = 7;
 let browserDependencies;
 const defaultParentOrigins = ['http://127.0.0.1:5173', 'http://localhost:5173', 'https://vyvyd.pages.dev'];
 const normalizedParentOrigins = (origins) => {
@@ -225,14 +225,18 @@ export function createPreviewRuntime({dataDir = path.join(repoRoot, '.local', 's
       }
       const inputProps = {composition: project.composition, backgroundColor: project.edits.backgroundColor,
         layers: project.edits.layers, assets: project.assets, assetUrls,
-        ...(project.edits.videoLayers ? {videoLayers: project.edits.videoLayers} : {})};
+        ...(project.edits.videoLayers ? {videoLayers: project.edits.videoLayers} : {}),
+        ...(project.edits.layerMotion ? {layerMotion: project.edits.layerMotion} : {})};
       const snapshot = {previewId, projectId: project.id, revision: project.revision, previewProtocolVersion: PREVIEW_PROTOCOL_VERSION, layerMetadata,
         composition: project.composition, inputProps, frame: Math.max(0, Math.min(project.composition.durationInFrames - 1, Math.floor(frame))),
         parentOrigins: trustedParents};
       await writeFile(path.join(directory, 'preview-entry.tsx'), createPreviewPlayerSource());
-      await copyFile(new URL('../../studio-runtime/src/video-layer.mjs', import.meta.url), path.join(directory, 'studio-video-layer.mjs'));
-      const projectRemotionModule = project.assets.some((asset) => asset.video) ? path.join(directory, 'studio-remotion.tsx') : undefined;
-      if (projectRemotionModule) await writeFile(projectRemotionModule, videoCompositionSource);
+      const projectRemotionModule = path.join(directory, 'studio-remotion.tsx');
+      await Promise.all([
+        copyFile(new URL('../../studio-runtime/src/video-layer.mjs', import.meta.url), path.join(directory, 'studio-video-layer.mjs')),
+        copyFile(new URL('../../studio-runtime/src/layer-motion.mjs', import.meta.url), path.join(directory, 'studio-layer-motion.mjs')),
+        writeFile(projectRemotionModule, posterCompositionSource),
+      ]);
       await writeFile(path.join(directory, 'snapshot.json'), JSON.stringify(snapshot));
       await writeFile(path.join(directory, 'player.html'), createPreviewPlayerHtml(snapshot));
       const record = {previewId, projectId: project.id, revision: project.revision, directory, previewProtocolVersion: PREVIEW_PROTOCOL_VERSION,
@@ -318,7 +322,7 @@ export function createPreviewRuntime({dataDir = path.join(repoRoot, '.local', 's
     if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Preview storage must be a regular directory.');
     const sourceHash = createHash('sha256').update(JSON.stringify(project.source)).digest('hex');
     const expectedProps = {composition: project.composition, backgroundColor: project.edits.backgroundColor,
-      layers: project.edits.layers, assets: project.assets, videoLayers: project.edits.videoLayers};
+      layers: project.edits.layers, assets: project.assets, videoLayers: project.edits.videoLayers, layerMotion: project.edits.layerMotion};
     const matches = [];
     for (const item of await readdir(root, {withFileTypes: true})) {
       if (!item.isDirectory() || !UUID.test(item.name)) continue;
@@ -338,7 +342,7 @@ export function createPreviewRuntime({dataDir = path.join(repoRoot, '.local', 's
       try {if (!isDeepStrictEqual(normalizedParentOrigins(recordedParents), trustedParents)) continue;} catch {continue;}
       const props = record.inputProps;
       const snapshotProps = props && {composition: props.composition, backgroundColor: props.backgroundColor,
-        layers: props.layers, assets: props.assets, videoLayers: props.videoLayers};
+        layers: props.layers, assets: props.assets, videoLayers: props.videoLayers, layerMotion: props.layerMotion};
       if (!isDeepStrictEqual(snapshotProps, expectedProps)) continue;
       if (!await readonlyFile(record.directory, 'player.html')
         || !await readonlyFile(record.directory, 'render/player.js')) continue;

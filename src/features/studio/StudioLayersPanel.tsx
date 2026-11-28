@@ -21,6 +21,7 @@ export type StudioLayersPanelProps = {
   onAlign: (alignment: LayerAlignment) => void;
   onRemoveVideoLayer?: (id: string) => void;
   videoSourceDisabled?: boolean;
+  animatedProperties?: readonly StudioLayerProperty[];
 };
 
 const inputClass = 'mt-1 w-full rounded-lg border border-white/10 bg-[#121318] px-3 py-2 text-sm text-white focus:border-purple-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-40';
@@ -36,7 +37,7 @@ const numericFields: {property: StudioLayerProperty; label: string; description?
   {property: 'fontSize', label: '글자 크기', description: 'px'},
   {property: 'zIndex', label: '쌓임 순서'},
 ];
-const typeLabels = {text: '문구', image: '이미지', shape: '도형', group: '그룹', video: '영상'};
+const typeLabels = {text: '문구', image: '이미지', shape: '도형', group: '그룹', video: '영상', media: '미디어'};
 
 function NumericField({property, label, description, value, disabled, onChange}: {
   property: StudioLayerProperty; label: string; description?: string;
@@ -96,11 +97,12 @@ function ColorField({value, disabled, onChange}: {value: string; disabled: boole
   </div>;
 }
 
-function LayerProperties({layer, edits, assets, disabled, inheritedLocked, onChange, onRemoveVideoLayer, videoSourceDisabled}: {
+function LayerProperties({layer, edits, assets, disabled, inheritedLocked, onChange, onRemoveVideoLayer, videoSourceDisabled, animatedProperties}: {
   layer: StudioLayerDefinition; edits: Record<string, unknown>; assets: ProjectAsset[];
   disabled: boolean; inheritedLocked: boolean; onChange: StudioLayersPanelProps['onChange'];
   onRemoveVideoLayer?: StudioLayersPanelProps['onRemoveVideoLayer'];
   videoSourceDisabled?: boolean;
+  animatedProperties: readonly StudioLayerProperty[];
 }) {
   const [resetVersion, setResetVersion] = useState(0);
   const values = getEffectiveLayerValues(layer, edits);
@@ -111,8 +113,10 @@ function LayerProperties({layer, edits, assets, disabled, inheritedLocked, onCha
   const hasOverrides = override !== null && typeof override === 'object' && !Array.isArray(override)
     && layer.editable.some((key) => Object.prototype.hasOwnProperty.call(override, key));
   const isVideo = layer.type === 'video';
-  const assetLabel = isVideo ? '영상' : '이미지';
-  const assetOptions = assets.filter((asset) => isVideo ? Boolean(asset.video) : asset.mimeType.startsWith('image/'));
+  const isMedia = layer.type === 'media';
+  const assetLabel = isVideo ? '영상' : isMedia ? '미디어' : '이미지';
+  const assetOptions = assets.filter((asset) => isVideo ? Boolean(asset.video)
+    : asset.mimeType.startsWith('image/') || (isMedia && Boolean(asset.video)));
   return <div className="mt-4 space-y-4 border-t border-white/10 pt-4">
     <div className="flex items-start justify-between gap-2">
       <div className="min-w-0"><h3 className="truncate text-sm font-medium text-white">{layer.label}</h3><p className="mt-1 text-xs text-gray-500">{typeLabels[layer.type]}</p></div>
@@ -130,17 +134,18 @@ function LayerProperties({layer, edits, assets, disabled, inheritedLocked, onCha
     <div className="grid grid-cols-2 gap-3">
       {numericFields.filter(({property}) => supports(property)).map(({property, label, description}) => <NumericField
         key={`${property}:${resetVersion}`} property={property} label={label} description={description}
-        value={values[property] as number} disabled={disabled || locked} onChange={(value) => change(property, value)} />)}
+        value={values[property] as number} disabled={disabled || locked || animatedProperties.includes(property)} onChange={(value) => change(property, value)} />)}
     </div>
+    {!!animatedProperties.length && <p className="text-xs text-gray-400">키프레임을 지정한 속성은 타임라인에서 바꾸세요.</p>}
     {supports('text') && <label className="block text-xs text-gray-400">문구<textarea aria-label="레이어 문구" value={values.text} maxLength={10000} disabled={disabled || locked} rows={3}
       onChange={(event) => change('text', event.target.value)} className={`${inputClass} resize-y`} /></label>}
     {supports('color') && <ColorField key={resetVersion} value={values.color} disabled={disabled || locked} onChange={(value) => change('color', value)} />}
     {supports('assetId') && <label className="block text-xs text-gray-400">{assetLabel}
-      <select aria-label={`레이어 ${assetLabel}`} value={values.assetId} disabled={disabled || locked || !assetOptions.length || (isVideo && videoSourceDisabled)} onChange={(event) => change('assetId', event.target.value)} className={inputClass}>
+      <select aria-label={`레이어 ${assetLabel}`} value={values.assetId} disabled={disabled || locked || !assetOptions.length || ((isVideo || isMedia) && videoSourceDisabled)} onChange={(event) => change('assetId', event.target.value)} className={inputClass}>
         {!assetOptions.some((asset) => asset.id === values.assetId) && <option value={values.assetId} disabled>{values.assetId ? `현재 ${assetLabel}` : '파일을 선택하세요'}</option>}
         {assetOptions.map((asset) => <option key={asset.id} value={asset.id}>{asset.name}</option>)}
       </select>
-      {!assetOptions.length && <span className="mt-1 block text-[11px] text-gray-500">{isVideo ? '프로젝트에 투명 WebM을 추가하세요.' : '프로젝트에 이미지를 추가하세요.'}</span>}
+      {!assetOptions.length && <span className="mt-1 block text-[11px] text-gray-500">{isMedia ? '프로젝트에 이미지 또는 투명 WebM을 추가하세요.' : isVideo ? '프로젝트에 투명 WebM을 추가하세요.' : '프로젝트에 이미지를 추가하세요.'}</span>}
     </label>}
     {supports('loop') && <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-gray-300">
       <input type="checkbox" aria-label="영상 반복 재생" checked={values.loop} disabled={disabled || locked} onChange={(event) => change('loop', event.target.checked)} />영상 반복 재생
@@ -154,7 +159,7 @@ function LayerProperties({layer, edits, assets, disabled, inheritedLocked, onCha
   </div>;
 }
 
-export default function StudioLayersPanel({registry, edits, assets, selectedId, onSelect, onChange, disabled, measured = [], onReorder, composition, onAlign, onRemoveVideoLayer, videoSourceDisabled}: StudioLayersPanelProps) {
+export default function StudioLayersPanel({registry, edits, assets, selectedId, onSelect, onChange, disabled, measured = [], onReorder, composition, onAlign, onRemoveVideoLayer, videoSourceDisabled, animatedProperties = []}: StudioLayersPanelProps) {
   const titleId = useId();
   const buttons = useRef(new Map<string, HTMLButtonElement>());
   const selected = registry.find((layer) => layer.id === selectedId);
@@ -172,6 +177,7 @@ export default function StudioLayersPanel({registry, edits, assets, selectedId, 
   const canReorder = (direction: 'up' | 'down') => Boolean(selected && !disabled && getLayerReorderPatch(registry, edits, measured, selected.id, direction));
   const selectedGeometry = measured.find((layer) => layer.id === selectedId);
   const canAlign = (alignment: LayerAlignment) => Boolean(selected && selectedGeometry && composition && !disabled
+    && !animatedProperties.some((property) => property === 'x' || property === 'y')
     && getLayerAlignmentPatch(selected, edits, selectedGeometry, composition, alignment));
   const alignments: {value: LayerAlignment; label: string}[] = [
     {value: 'left', label: '왼쪽 맞춤'}, {value: 'right', label: '오른쪽 맞춤'},
@@ -205,7 +211,7 @@ export default function StudioLayersPanel({registry, edits, assets, selectedId, 
           <button type="button" aria-label="레이어 앞으로" className={buttonClass} disabled={!canReorder('up')} onClick={() => onReorder('up')}><ArrowUp size={13} aria-hidden="true" />앞으로</button>
           <button type="button" aria-label="레이어 뒤로" className={buttonClass} disabled={!canReorder('down')} onClick={() => onReorder('down')}><ArrowDown size={13} aria-hidden="true" />뒤로</button>
         </div>}
-        <LayerProperties key={selected.id} layer={selected} edits={edits} assets={assets} disabled={disabled} inheritedLocked={measured.find((layer) => layer.id === selected.id)?.locked === true} onChange={onChange} onRemoveVideoLayer={onRemoveVideoLayer} videoSourceDisabled={videoSourceDisabled} />
+        <LayerProperties key={selected.id} layer={selected} edits={edits} assets={assets} disabled={disabled} inheritedLocked={measured.find((layer) => layer.id === selected.id)?.locked === true} onChange={onChange} onRemoveVideoLayer={onRemoveVideoLayer} videoSourceDisabled={videoSourceDisabled} animatedProperties={animatedProperties} />
       </> : <p className="mt-3 text-xs text-gray-500">편집할 레이어를 선택하세요.</p>}
     </>}
   </section>;

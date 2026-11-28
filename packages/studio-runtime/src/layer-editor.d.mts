@@ -8,7 +8,7 @@ export type StudioLayerValues = {
 };
 export type StudioLayerDefinition = {
   id: string;
-  type: 'text' | 'image' | 'shape' | 'group' | 'video';
+  type: 'text' | 'image' | 'media' | 'shape' | 'group' | 'video';
   label: string;
   editable: StudioLayerProperty[];
   defaults: Partial<StudioLayerValues>;

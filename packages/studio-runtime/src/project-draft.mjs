@@ -1,5 +1,7 @@
 import {MAX_VIDEO_LAYERS, validateProjectDocument, validateProjectSettings, validateVideoLayers} from './project-model.mjs';
 import {parseLayerNumber, readStudioLayerRegistry, rebaseStudioLayerDraft} from './layer-editor.mjs';
+import {validateLayerMotion} from './layer-motion.mjs';
+import {isLayerAssetCompatible} from './video-layer.mjs';
 
 const fieldNames = ['name', 'width', 'height', 'fps', 'seconds', 'backgroundColor'];
 const properties = new Set(['x', 'y', 'width', 'height', 'rotation', 'scale', 'opacity', 'text', 'fontSize', 'color', 'assetId', 'hidden', 'locked', 'zIndex', 'loop']);
@@ -36,10 +38,12 @@ function layerValue(property, value) {
 }
 
 function snapshot(value, project) {
-  const input = object(value, ['fields', 'layers', 'videoLayers']);
+  const input = object(value, ['fields', 'layers', 'videoLayers', 'layerMotion']);
   if (!plain(input.layers) || Object.keys(input.layers).length > 200 + MAX_VIDEO_LAYERS) fail();
   const videoLayers = validateVideoLayers(input.videoLayers ?? {}, project?.assets);
-  const definitions = project ? new Map(readStudioLayerRegistry(project, videoLayers).map((layer) => [layer.id, layer])) : null;
+  const registry = project ? readStudioLayerRegistry(project, videoLayers) : undefined;
+  const layerMotion = validateLayerMotion(input.layerMotion ?? {}, registry);
+  const definitions = registry && new Map(registry.map((layer) => [layer.id, layer]));
   const layers = {};
   for (const [id, values] of Object.entries(input.layers)) {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,119}$/.test(id) || forbidden.has(id) || !plain(values)) fail();
@@ -49,12 +53,13 @@ function snapshot(value, project) {
     for (const [property, value] of Object.entries(values)) {
       if (!layerValue(property, value) || (definition && !definition.editable.includes(property))) fail();
       if (project && property === 'assetId' && !project.assets.some((asset) => asset.id === value
-        && (definition?.type === 'video' ? Boolean(asset.video) : !asset.video))) fail();
+        && isLayerAssetCompatible(definition?.type, asset))) fail();
       result[property] = value;
     }
     layers[id] = result;
   }
-  return {fields: fields(input.fields), layers, ...(Object.keys(videoLayers).length ? {videoLayers} : {})};
+  return {fields: fields(input.fields), layers, ...(Object.keys(videoLayers).length ? {videoLayers} : {}),
+    ...(Object.keys(layerMotion).length ? {layerMotion} : {})};
 }
 
 const positiveInteger = (value) => Number.isSafeInteger(value) && value >= 1;
@@ -80,7 +85,52 @@ export function studioDraftForProject(project) {
     },
     layers: document.edits.layers,
     videoLayers: document.edits.videoLayers,
+    layerMotion: document.edits.layerMotion,
   }, document);
+}
+
+function mergeEditedEntries(base = {}, draft = {}, latest = {}) {
+  const result = {...latest};
+  for (const key of new Set([...Object.keys(base), ...Object.keys(draft)])) {
+    if (equal(base[key], draft[key])) continue;
+    if (Object.hasOwn(draft, key)) result[key] = draft[key];
+    else delete result[key];
+  }
+  return result;
+}
+
+function rebaseLayerMotion(base = {}, draft = {}, latest = {}, registry, removedVideos) {
+  const layerMotion = {};
+  const discarded = [];
+  const definitions = new Map(registry.map((layer) => [layer.id, layer]));
+  for (const id of new Set([...Object.keys(base), ...Object.keys(draft), ...Object.keys(latest)])) {
+    if (removedVideos.has(id)) continue;
+    const before = base[id] ?? {};
+    const after = draft[id] ?? {};
+    const saved = latest[id] ?? {};
+    const definition = definitions.get(id);
+    if (!definition) {
+      if (!equal(before, after)) discarded.push(id);
+      continue;
+    }
+    const entry = mergeEditedEntries(before, after, saved);
+    entry.tracks = mergeEditedEntries(before.tracks, after.tracks, saved.tracks);
+    entry.effects = mergeEditedEntries(before.effects, after.effects, saved.effects);
+    for (const property of Object.keys(entry.tracks)) {
+      if (!definition.editable.includes(property)) {
+        delete entry.tracks[property];
+        discarded.push(`${definition.label} (${property})`);
+      }
+    }
+    // Local and remote users can adjust opposite edges of the same range.
+    // If their merged range crosses, keep the local window and other changes.
+    if (entry.endFrame !== undefined && entry.endFrame <= (entry.startFrame ?? 0)) {
+      entry.startFrame = after.startFrame;
+      entry.endFrame = after.endFrame;
+    }
+    layerMotion[id] = entry;
+  }
+  return {layerMotion: validateLayerMotion(layerMotion, registry), discarded};
 }
 
 export function rebaseStudioDraft(baseSnapshot, draftSnapshot, latestDoc) {
@@ -113,9 +163,12 @@ export function rebaseStudioDraft(baseSnapshot, draftSnapshot, latestDoc) {
     if (!Object.hasOwn(localDraft, id)) delete baseLayers[id];
   }
   const rebased = rebaseStudioLayerDraft(baseLayers, draft.layers, latestLayers, registry, latestDoc.assets);
+  const removedVideos = new Set(Object.keys(localBase).filter((id) => !Object.hasOwn(localDraft, id)));
+  const motion = rebaseLayerMotion(base.layerMotion, draft.layerMotion, latest.layerMotion, registry, removedVideos);
   const mergedFields = Object.fromEntries(fieldNames.map((key) => [key, draft.fields[key] !== base.fields[key] ? draft.fields[key] : latest.fields[key]]));
-  return {snapshot: {fields: mergedFields, layers: rebased.layers, ...(Object.keys(videoLayers).length ? {videoLayers} : {})},
-    discarded: [...discarded, ...rebased.discarded]};
+  return {snapshot: {fields: mergedFields, layers: rebased.layers, ...(Object.keys(videoLayers).length ? {videoLayers} : {}),
+    ...(Object.keys(motion.layerMotion).length ? {layerMotion: motion.layerMotion} : {})},
+    discarded: [...discarded, ...rebased.discarded, ...motion.discarded]};
 }
 
 function projectFromSubmitted(base, submitted) {
@@ -127,7 +180,7 @@ function projectFromSubmitted(base, submitted) {
     durationInFrames: Math.round(Number(field.seconds) * fps),
   }});
   return validateProjectDocument({...base, ...settings, edits: {backgroundColor: field.backgroundColor, layers: submitted.layers,
-    videoLayers: submitted.videoLayers}});
+    videoLayers: submitted.videoLayers, layerMotion: submitted.layerMotion}});
 }
 
 export function parseStoredStudioDraft(value) {

@@ -1,4 +1,4 @@
-import {readVideoLayerDefinitions} from './video-layer.mjs';
+import {isLayerAssetCompatible, readVideoLayerDefinitions} from './video-layer.mjs';
 
 const properties = ['x', 'y', 'width', 'height', 'rotation', 'scale', 'opacity', 'text', 'fontSize', 'color', 'assetId', 'hidden', 'locked', 'zIndex'];
 const numericProperties = new Set(properties.filter((key) => !['text', 'color', 'assetId', 'hidden', 'locked'].includes(key)));
@@ -23,7 +23,7 @@ function validValue(property, value, assets, type) {
   if (numericProperties.has(property)) return typeof value === 'number' && parseLayerNumber(property, String(value)) !== null;
   if (typeof value !== 'string' || value.length > (property === 'text' ? 10000 : 128)) return false;
   if (property === 'color') return /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(value);
-  if (property === 'assetId') return assets.some((asset) => asset.id === value && (type === 'video' ? Boolean(asset.video) : !asset.video));
+  if (property === 'assetId') return assets.some((asset) => asset.id === value && isLayerAssetCompatible(type, asset));
   return property === 'text';
 }
 
@@ -39,12 +39,12 @@ export function readStudioLayerRegistry(project, videoLayers = project?.edits?.v
     if (!plain(layer) || Object.keys(layer).some((key) => !['id', 'type', 'label', 'editable', 'defaults'].includes(key))) fail('레이어 정의 형식이 올바르지 않습니다.');
     if (typeof layer.id !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,119}$/.test(layer.id) || forbidden.has(layer.id) || ids.has(layer.id)) fail('레이어 ID가 올바르지 않거나 중복되었습니다.');
     ids.add(layer.id);
-    if (!['text', 'image', 'shape', 'group'].includes(layer.type)) fail('지원하지 않는 레이어 종류입니다.');
+    if (!['text', 'image', 'media', 'shape', 'group'].includes(layer.type)) fail('지원하지 않는 레이어 종류입니다.');
     if (typeof layer.label !== 'string' || !layer.label.trim() || layer.label.length > 120) fail('레이어 이름을 확인하세요.');
     if (!Array.isArray(layer.editable) || new Set(layer.editable).size !== layer.editable.length || layer.editable.some((key) => !properties.includes(key))) fail('지원하지 않는 레이어 편집 속성입니다.');
     if (!plain(layer.defaults)) fail('레이어 기본값이 올바르지 않습니다.');
     for (const [key, value] of Object.entries(layer.defaults)) {
-      if (!properties.includes(key) || !validValue(key, value, project.assets)) fail(`레이어 기본값을 확인하세요: ${key}`);
+      if (!properties.includes(key) || !validValue(key, value, project.assets, layer.type)) fail(`레이어 기본값을 확인하세요: ${key}`);
     }
     return {id: layer.id, type: layer.type, label: layer.label.trim(), editable: [...layer.editable], defaults: {...layer.defaults}};
   });

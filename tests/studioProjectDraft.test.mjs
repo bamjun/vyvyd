@@ -27,7 +27,8 @@ function withLayers(base, layers, changes = {}) {
 function savePending(base, submitted) {
   const project = validateProjectDocument({...base, name: submitted.fields.name,
     composition: {...base.composition, width: Number(submitted.fields.width), height: Number(submitted.fields.height), fps: Number(submitted.fields.fps), durationInFrames: Math.round(Number(submitted.fields.seconds) * Number(submitted.fields.fps))},
-    edits: {backgroundColor: submitted.fields.backgroundColor, layers: submitted.layers, videoLayers: submitted.videoLayers},
+    edits: {backgroundColor: submitted.fields.backgroundColor, layers: submitted.layers,
+      videoLayers: submitted.videoLayers, layerMotion: submitted.layerMotion},
   });
   return {kind: 'save', requestId: randomUUID(), expectedRevision: base.revision, project, submitted};
 }
@@ -37,6 +38,20 @@ test('project snapshots use canonical settings and detached editable values', ()
   assert.deepEqual(snapshot.fields, {name: '초안 검증', width: '600', height: '800', fps: '30', seconds: '3', backgroundColor: '#ffffff'});
   snapshot.layers.title.x = 999;
   assert.equal(base.edits.layers.title.x, 10);
+});
+
+test('a pending save restores motion and merges unrelated edits onto the latest timeline', () => {
+  const {base, snapshot} = fixture();
+  const gradient = {color: '#224466', radius: 20, strength: 0.8};
+  const track = [{frame: 0, value: 5}, {frame: 12, value: 100}];
+  const draft = {...snapshot, layerMotion: {title: {tracks: {x: track}, effects: {glow: gradient}}}};
+  const pending = savePending(base, draft);
+  const record = {version: 1, projectId: base.id, base, snapshot: draft, pending};
+  assert.deepEqual(parseStoredStudioDraft(record)?.pending, pending);
+  const latest = {...base, revision: base.revision + 1, edits: {...base.edits,
+    layerMotion: {title: {startFrame: 1, effects: {blend: 'multiply'}}}}};
+  assert.deepEqual(rebaseStudioDraft(snapshot, draft, latest).snapshot.layerMotion,
+    {title: {startFrame: 1, tracks: {x: track}, effects: {glow: gradient, blend: 'multiply'}}});
 });
 
 test('a locally added video layer survives a save retry and rebases without losing its transform or loop setting', () => {
