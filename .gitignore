@@ -37,6 +37,7 @@ Thumbs.db
 # Local studio proof downloads and generated renders
 .cache/
 artifacts/
+/output/
 public/studio-compiler/
 .local/studio/
 .codex/config.toml
